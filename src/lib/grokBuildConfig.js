@@ -1,8 +1,10 @@
-export const GROK_MAIN_MODEL_SLOT = "9router";
+export const GROK_MAIN_MODEL_SLOT = "toprouter";
 export const GROK_BUILTIN_DEFAULT = "grok-build";
 export const GROK_SUBAGENT_TYPES = ["general-purpose", "explore", "plan"];
 
-const UNSET_SENTINEL = "__9router_unset__";
+const LEGACY_GROK_MAIN_MODEL_SLOT = "9router";
+const UNSET_SENTINEL = "__toprouter_unset__";
+const LEGACY_UNSET_SENTINEL = "__9router_unset__";
 const MODELS_SECTION = "models";
 const SUBAGENT_MODELS_SECTION = "subagents.models";
 
@@ -16,11 +18,12 @@ const sectionRegExp = (section) =>
   );
 
 const modelSlot = (type) => `${GROK_MAIN_MODEL_SLOT}-${type}`;
+const legacyModelSlot = (type) => `${LEGACY_GROK_MAIN_MODEL_SLOT}-${type}`;
 
-const previousDefaultRegExp = /^# 9router-prev-default = "([^"]*)"[ \t]*\r?\n?/m;
+const previousDefaultRegExp = /^# (?:toprouter|9router)-prev-default = "([^"]*)"[ \t]*\r?\n?/m;
 const previousSubagentRegExp = (type) =>
   new RegExp(
-    `^# 9router-prev-subagent-${escapeRegExp(type)} = "([^"]*)"[ \\t]*\\r?\\n?`,
+    `^# (?:toprouter|9router)-prev-subagent-${escapeRegExp(type)} = "([^"]*)"[ \\t]*\\r?\\n?`,
     "m",
   );
 
@@ -131,14 +134,14 @@ function insertMarker(toml, marker) {
 function rememberPreviousDefault(toml) {
   if (previousDefaultRegExp.test(toml)) return toml;
   const current = getSectionField(toml, MODELS_SECTION, "default");
-  if (!current || current === GROK_MAIN_MODEL_SLOT) return toml;
-  return insertMarker(toml, `# 9router-prev-default = ${tomlString(current)}\n`);
+  if (!current || current === GROK_MAIN_MODEL_SLOT || current === LEGACY_GROK_MAIN_MODEL_SLOT) return toml;
+  return insertMarker(toml, `# toprouter-prev-default = ${tomlString(current)}\n`);
 }
 
 function restorePreviousDefault(toml) {
   const previous = toml.match(previousDefaultRegExp)?.[1] || GROK_BUILTIN_DEFAULT;
   let next = toml.replace(previousDefaultRegExp, "");
-  if (getSectionField(next, MODELS_SECTION, "default") === GROK_MAIN_MODEL_SLOT) {
+  if ([GROK_MAIN_MODEL_SLOT, LEGACY_GROK_MAIN_MODEL_SLOT].includes(getSectionField(next, MODELS_SECTION, "default"))) {
     next = setSectionField(next, MODELS_SECTION, "default", previous);
   }
   return next;
@@ -148,10 +151,11 @@ function rememberPreviousSubagent(toml, type) {
   const regexp = previousSubagentRegExp(type);
   if (regexp.test(toml)) return toml;
   const current = getSectionField(toml, SUBAGENT_MODELS_SECTION, type);
+  if ([modelSlot(type), legacyModelSlot(type)].includes(current)) return toml;
   const previous = current == null ? UNSET_SENTINEL : current;
   return insertMarker(
     toml,
-    `# 9router-prev-subagent-${type} = ${tomlString(previous)}\n`,
+    `# toprouter-prev-subagent-${type} = ${tomlString(previous)}\n`,
   );
 }
 
@@ -159,10 +163,10 @@ function restorePreviousSubagent(toml, type) {
   const regexp = previousSubagentRegExp(type);
   const previous = toml.match(regexp)?.[1] || UNSET_SENTINEL;
   let next = toml.replace(regexp, "");
-  if (getSectionField(next, SUBAGENT_MODELS_SECTION, type) !== modelSlot(type)) {
+  if (![modelSlot(type), legacyModelSlot(type)].includes(getSectionField(next, SUBAGENT_MODELS_SECTION, type))) {
     return next;
   }
-  if (previous === UNSET_SENTINEL) {
+  if (previous === UNSET_SENTINEL || previous === LEGACY_UNSET_SENTINEL) {
     return deleteSectionField(next, SUBAGENT_MODELS_SECTION, type);
   }
   return setSectionField(next, SUBAGENT_MODELS_SECTION, type, previous);
@@ -174,13 +178,13 @@ export function parseGrokBuildConfig(toml) {
   for (const type of GROK_SUBAGENT_TYPES) {
     const mapping = getSectionField(toml, SUBAGENT_MODELS_SECTION, type);
     subagentMappings[type] = mapping;
-    subagentModels[type] = mapping === modelSlot(type)
+    subagentModels[type] = [modelSlot(type), legacyModelSlot(type)].includes(mapping)
       ? parseModelSection(toml, mapping)
       : null;
   }
 
   return {
-    model: parseModelSection(toml, GROK_MAIN_MODEL_SLOT),
+    model: parseModelSection(toml, GROK_MAIN_MODEL_SLOT) || parseModelSection(toml, LEGACY_GROK_MAIN_MODEL_SLOT),
     default: getSectionField(toml, MODELS_SECTION, "default"),
     subagentModels,
     subagentMappings,
@@ -196,6 +200,8 @@ export function applyGrokBuildConfig(
   { baseUrl, apiKey, model, contextWindow, subagentModels },
 ) {
   let next = rememberPreviousDefault(toml);
+  next = removeModelSection(next, LEGACY_GROK_MAIN_MODEL_SLOT);
+  for (const type of GROK_SUBAGENT_TYPES) next = removeModelSection(next, legacyModelSlot(type));
   next = upsertModelSection(next, {
     slot: GROK_MAIN_MODEL_SLOT,
     model,
@@ -236,8 +242,10 @@ export function resetGrokBuildConfig(toml) {
   for (const type of GROK_SUBAGENT_TYPES) {
     next = restorePreviousSubagent(next, type);
     next = removeModelSection(next, modelSlot(type));
+    next = removeModelSection(next, legacyModelSlot(type));
   }
   next = removeModelSection(next, GROK_MAIN_MODEL_SLOT);
+  next = removeModelSection(next, LEGACY_GROK_MAIN_MODEL_SLOT);
   next = restorePreviousDefault(next);
   return next.replace(/\n{3,}/g, "\n\n");
 }

@@ -137,7 +137,6 @@ usageHistory: {
         "CREATE INDEX IF NOT EXISTS idx_uh_ts_provider ON usageHistory(timestamp DESC, provider)",
         "CREATE INDEX IF NOT EXISTS idx_uh_ts_model ON usageHistory(timestamp DESC, model)",
         "CREATE INDEX IF NOT EXISTS idx_uh_ts_conn ON usageHistory(timestamp DESC, connectionId)",
-        "CREATE UNIQUE INDEX IF NOT EXISTS idx_usage_dedup ON usageHistory(timestamp, provider, model, connectionId, apiKey, promptTokens, completionTokens)",
       ],
     },
   usageDaily: {

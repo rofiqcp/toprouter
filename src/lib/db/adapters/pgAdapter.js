@@ -150,6 +150,7 @@ function translateSQL(sql) {
 
 function createTxAdapter(client) {
   return {
+    driver: "pg",
     run(sql, params = []) {
       const t = translateSQL(sql);
       if (t === null) return Promise.resolve({ changes: 0, lastInsertRowid: null });

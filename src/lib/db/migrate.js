@@ -50,21 +50,36 @@ async function isFreshDb(adapter) {
 async function runVersionedMigrations(adapter) {
   await adapter.exec(buildCreateTableSql("_meta", TABLES._meta));
 
-  const current = parseInt((await getMetaSync(adapter, "schemaVersion", "0")), 10) || 0;
-  const target = latestVersion();
-  if (current >= target) return { applied: 0, from: current, to: current };
+  let result = { applied: 0, from: 0, to: 0 };
+  await adapter.transaction(async (tx) => {
+    // Next.js build/runtime may initialize the DB from multiple processes at once.
+    // Serialize the version check + migrations on PostgreSQL so only one process
+    // can observe/apply a pending schema version.
+    if (adapter.driver === "pg") {
+      await tx.get(
+        `SELECT pg_advisory_xact_lock(hashtext(?)) AS locked`,
+        ["toprouter:schema-migration"],
+      );
+    }
 
-  const pending = MIGRATIONS.filter((m) => m.version > current);
-  let lastApplied = current;
-  for (const m of pending) {
-    await adapter.transaction(async () => {
-      await m.up(adapter);
-      await setMetaSync(adapter, "schemaVersion", String(m.version));
-    });
-    lastApplied = m.version;
-    console.log(`[DB][migrate] applied #${m.version} ${m.name}`);
-  }
-  return { applied: pending.length, from: current, to: lastApplied };
+    const current = parseInt((await getMetaSync(tx, "schemaVersion", "0")), 10) || 0;
+    const target = latestVersion();
+    if (current >= target) {
+      result = { applied: 0, from: current, to: current };
+      return;
+    }
+
+    const pending = MIGRATIONS.filter((m) => m.version > current);
+    let lastApplied = current;
+    for (const m of pending) {
+      await m.up(tx);
+      await setMetaSync(tx, "schemaVersion", String(m.version));
+      lastApplied = m.version;
+      console.log(`[DB][migrate] applied #${m.version} ${m.name}`);
+    }
+    result = { applied: pending.length, from: current, to: lastApplied };
+  });
+  return result;
 }
 
 async function syncSchemaFromTables(adapter) {
@@ -227,13 +242,13 @@ export async function runMigrationOnce(adapter) {
     for (const f of Object.values(LEGACY_FILES)) backupFile(f, backupDir);
 
     try {
-      await adapter.transaction(async () => {
-        await importLegacyMain(adapter, legacyMain);
-        await importLegacyUsage(adapter, legacyUsage);
-        await importLegacyDisabled(adapter, legacyDisabled);
-        await importLegacyDetails(adapter, legacyDetails);
-        await setMetaSync(adapter, "appVersion", getAppVersion());
-        await setMetaSync(adapter, "migratedAt", new Date().toISOString());
+      await adapter.transaction(async (tx) => {
+        await importLegacyMain(tx, legacyMain);
+        await importLegacyUsage(tx, legacyUsage);
+        await importLegacyDisabled(tx, legacyDisabled);
+        await importLegacyDetails(tx, legacyDetails);
+        await setMetaSync(tx, "appVersion", getAppVersion());
+        await setMetaSync(tx, "migratedAt", new Date().toISOString());
       });
     } catch (err) {
       if (err instanceof MigrationAborted) {

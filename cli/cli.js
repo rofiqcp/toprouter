@@ -56,8 +56,9 @@ try { ensureSqliteRuntime({ silent: true }); } catch {}
 try { ensureTrayRuntime({ silent: true }); } catch {}
 
 // Configuration constants
-const APP_NAME = pkg.name; // Use from package.json
-const INSTALL_CMD_LATEST = `npm i -g ${APP_NAME}@latest --prefer-online`;
+const APP_NAME = "TopRouter";
+const TOPROUTER_VERSION_URL = "https://raw.githubusercontent.com/rofiqcp/toprouter/main/cli/package.json";
+const INSTALL_CMD_LATEST = "cd <toprouter-source> && git pull --ff-only origin main && npm install --prefer-online && npm run build";
 
 const DEFAULT_PORT = 20128;
 const DEFAULT_HOST = "0.0.0.0";
@@ -443,7 +444,10 @@ function checkForUpdate() {
       resolve(version);
     };
 
-    const req = https.get(`https://registry.npmjs.org/${pkg.name}/latest`, { timeout: 3000 }, (res) => {
+    const req = https.get(TOPROUTER_VERSION_URL, {
+      timeout: 3000,
+      headers: { "User-Agent": "TopRouter-CLI-Version-Check" },
+    }, (res) => {
       let data = "";
       res.on("data", chunk => data += chunk);
       res.on("end", () => {
@@ -700,7 +704,7 @@ function startServer(latestVersion) {
           const { clearScreen } = require("./src/cli/utils/display");
           clearScreen();
           console.log(`\n⬆  Update v${pkg.version} → v${latestVersion}\n`);
-          console.log(`Run this after exit:\n`);
+          console.log(`Update the TopRouter source checkout after exit:\n`);
           console.log(`   \x1b[33m${INSTALL_CMD_LATEST}\x1b[0m\n`);
           cleanup();
           await killAllAppProcesses(port);

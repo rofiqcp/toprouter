@@ -13,6 +13,8 @@ const execAsync = promisify(exec);
 const getCodexDir = () => path.join(os.homedir(), ".codex");
 const getCodexConfigPath = () => path.join(getCodexDir(), "config.toml");
 const getCodexAuthPath = () => path.join(getCodexDir(), "auth.json");
+const PROVIDER_NAME = "toprouter";
+const LEGACY_PROVIDER_NAME = "9router";
 
 // Flatten confbox-parsed TOML into a writable object, preserving nested tables
 const parsedToWritable = (obj) => obj ?? {};
@@ -76,7 +78,7 @@ const readConfig = async () => {
 // Check if config has TopRouter settings
 const hasTopRouterConfig = (config) => {
   if (!config) return false;
-  return config.includes("model_provider = \"9router\"") || config.includes("[model_providers.9router]");
+  return config.includes(`model_provider = "${PROVIDER_NAME}"`) || config.includes(`[model_providers.${PROVIDER_NAME}]`) || config.includes(`model_provider = "${LEGACY_PROVIDER_NAME}"`) || config.includes(`[model_providers.${LEGACY_PROVIDER_NAME}]`);
 };
 
 // GET - Check codex CLI and read current settings
@@ -130,13 +132,14 @@ export async function POST(request) {
 
     // Update only TopRouter related fields (api_key goes to auth.json, not config.toml)
     parsed.model = model;
-    parsed.model_provider = "9router";
+    parsed.model_provider = PROVIDER_NAME;
 
-    // Update or create 9router provider section (no api_key - Codex reads from auth.json)
+    // Update or create TopRouter provider section (no api_key - Codex reads from auth.json)
     // Ensure /v1 suffix is added only once
     const normalizedBaseUrl = baseUrl.endsWith("/v1") ? baseUrl : `${baseUrl}/v1`;
     // Custom providers ignore auth.json - the key must travel as a static header
-    setNestedSection(parsed, "model_providers.9router", {
+    deleteNestedSection(parsed, `model_providers.${LEGACY_PROVIDER_NAME}`);
+    setNestedSection(parsed, `model_providers.${PROVIDER_NAME}`, {
       name: "TopRouter",
       base_url: normalizedBaseUrl,
       wire_api: "responses",
@@ -182,14 +185,15 @@ export async function DELETE() {
       throw error;
     }
 
-    // Remove TopRouter related root fields only if they point to 9router
-    if (parsed.model_provider === "9router") {
+    // Remove TopRouter related root fields for both current and legacy provider ids
+    if ([PROVIDER_NAME, LEGACY_PROVIDER_NAME].includes(parsed.model_provider)) {
       delete parsed.model;
       delete parsed.model_provider;
     }
 
-    // Remove 9router provider section
-    deleteNestedSection(parsed, "model_providers.9router");
+    // Remove TopRouter provider sections (current + legacy)
+    deleteNestedSection(parsed, `model_providers.${PROVIDER_NAME}`);
+    deleteNestedSection(parsed, `model_providers.${LEGACY_PROVIDER_NAME}`);
 
     // Remove subagent configuration (both the current key and the legacy role form)
     deleteNestedSection(parsed, "agents.default_subagent_model");

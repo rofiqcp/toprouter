@@ -333,34 +333,16 @@ export async function saveRequestUsage(entry) {
     const tokens = entry.tokens || {};
     const promptTokens = tokens.prompt_tokens || tokens.input_tokens || 0;
     const completionTokens = tokens.completion_tokens || tokens.output_tokens || 0;
+    const dateKey = getLocalDateKey(entry.timestamp);
 
     let inserted = false;
 
-    // All 3 writes (history insert, daily upsert, lifetime counter) in ONE transaction.
-    // better-sqlite3 is sync → no JS yield mid-transaction → no race in same process.
+    // Keep usage writes atomic. SQLite transactions are serialized by wrapAsync.
+    // PostgreSQL needs an explicit transaction-scoped lock because usageDaily is
+    // a JSON read/modify/write row and concurrent requests would otherwise lose updates.
     await db.transaction(async (tx) => {
-      const existing = await tx.get(
-        `SELECT id, endpoint FROM usageHistory
-         WHERE timestamp = ?
-           AND COALESCE(provider, '') = COALESCE(?, '')
-           AND COALESCE(model, '') = COALESCE(?, '')
-           AND COALESCE(connectionId, '') = COALESCE(?, '')
-           AND COALESCE(apiKey, '') = COALESCE(?, '')
-           AND promptTokens = ?
-           AND completionTokens = ?
-         ORDER BY id DESC LIMIT 1`,
-        [
-          entry.timestamp, entry.provider || null, entry.model || null,
-          entry.connectionId || null, entry.apiKey || null,
-          promptTokens, completionTokens,
-        ]
-      );
-
-      if (existing) {
-        if (!existing.endpoint && entry.endpoint) {
-          await tx.run(`UPDATE usageHistory SET endpoint = ? WHERE id = ?`, [entry.endpoint, existing.id]);
-        }
-        return;
+      if (db.driver === "pg") {
+        await tx.get(`SELECT pg_advisory_xact_lock(hashtext(?)) AS locked`, ["toprouter:usage-write"]);
       }
 
       await tx.run(
@@ -373,7 +355,6 @@ export async function saveRequestUsage(entry) {
         ]
       );
 
-      const dateKey = getLocalDateKey(entry.timestamp);
       const row = await tx.get(`SELECT data FROM usageDaily WHERE dateKey = ?`, [dateKey]);
       const day = row ? parseJson(row.data, {}) : {
         requests: 0, promptTokens: 0, completionTokens: 0, cost: 0,
@@ -512,20 +493,18 @@ export async function getUsageStats(period = "all") {
     bucketMap[ts] = { requests: 0, promptTokens: 0, completionTokens: 0, cost: 0 };
     stats.last10Minutes.push(bucketMap[ts]);
   }
-  const aggRecent10 = await db.all(
-    `SELECT CAST((EXTRACT(EPOCH FROM "timestamp"::timestamptz) / 60) * 60 AS BIGINT) * 1000 as minuteTs,
-            SUM(promptTokens) as promptTokens, SUM(completionTokens) as completionTokens,
-            SUM(cost) as cost, COUNT(*) as requests
-     FROM usageHistory WHERE "timestamp" >= ? AND "timestamp" <= ?
-     GROUP BY minuteTs`,
+  const recent10 = await db.all(
+    `SELECT timestamp, promptTokens, completionTokens, cost
+     FROM usageHistory WHERE timestamp >= ? AND timestamp <= ?`,
     [tenMinutesAgo.toISOString(), now.toISOString()]
   );
-  for (const r of aggRecent10) {
-    if (bucketMap[r.minuteTs]) {
-      bucketMap[r.minuteTs].requests += r.requests;
-      bucketMap[r.minuteTs].promptTokens += r.promptTokens || 0;
-      bucketMap[r.minuteTs].completionTokens += r.completionTokens || 0;
-      bucketMap[r.minuteTs].cost += r.cost || 0;
+  for (const r of recent10) {
+    const minuteStart = Math.floor(new Date(r.timestamp).getTime() / 60000) * 60000;
+    if (bucketMap[minuteStart]) {
+      bucketMap[minuteStart].requests += 1;
+      bucketMap[minuteStart].promptTokens += Number(r.promptTokens) || 0;
+      bucketMap[minuteStart].completionTokens += Number(r.completionTokens) || 0;
+      bucketMap[minuteStart].cost += Number(r.cost) || 0;
     }
   }
 
@@ -778,15 +757,15 @@ export async function getChartData(period = "7d") {
     const labelFn = (ts) => new Date(ts).toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: false });
     const buckets = Array.from({ length: bucketCount }, (_, i) => ({ label: labelFn(startTime + i * bucketMs), tokens: 0, cost: 0 }));
 
-    const aggRows = await db.all(
-      `SELECT CAST((EXTRACT(EPOCH FROM "timestamp"::timestamptz) / 3600) * 3600 AS BIGINT) * 1000 as "hourBucketMs",
-              SUM(promptTokens) as promptTokens, SUM(completionTokens) as completionTokens, SUM(cost) as cost
-       FROM usageHistory WHERE "timestamp" >= ? AND "timestamp" < ?
-       GROUP BY "hourBucketMs"`,
+    const rows = await db.all(
+      `SELECT timestamp, promptTokens, completionTokens, cost
+       FROM usageHistory WHERE timestamp >= ? AND timestamp < ?`,
       [new Date(startTime).toISOString(), new Date(endTime).toISOString()]
     );
-    for (const r of aggRows) {
-      const idx = Math.floor((Number(r.hourBucketMs) - startTime) / bucketMs);
+    for (const r of rows) {
+      const t = new Date(r.timestamp).getTime();
+      if (t < startTime || t >= endTime) continue;
+      const idx = Math.floor((t - startTime) / bucketMs);
       if (idx >= 0 && idx < bucketCount) {
         buckets[idx].tokens += (Number(r.promptTokens) || 0) + (Number(r.completionTokens) || 0);
         buckets[idx].cost += Number(r.cost) || 0;
@@ -802,17 +781,19 @@ export async function getChartData(period = "7d") {
     const startTime = now - bucketCount * bucketMs;
     const buckets = Array.from({ length: bucketCount }, (_, i) => ({ label: labelFn(startTime + i * bucketMs), tokens: 0, cost: 0 }));
 
-    const aggRows = await db.all(
-      `SELECT CAST((EXTRACT(EPOCH FROM "timestamp"::timestamptz) / 3600) * 3600 AS BIGINT) * 1000 as "hourBucketMs",
-              SUM(promptTokens) as promptTokens, SUM(completionTokens) as completionTokens, SUM(cost) as cost
-       FROM usageHistory WHERE "timestamp" >= ? AND "timestamp" <= ?
-       GROUP BY "hourBucketMs"`,
+    const rows = await db.all(
+      `SELECT timestamp, promptTokens, completionTokens, cost
+       FROM usageHistory WHERE timestamp >= ? AND timestamp <= ?`,
       [new Date(startTime).toISOString(), new Date(now).toISOString()]
     );
-    for (const r of aggRows) {
-      const idx = Math.min(Math.floor((Number(r.hourBucketMs) - startTime) / bucketMs), bucketCount - 1);
-      buckets[idx].tokens += (Number(r.promptTokens) || 0) + (Number(r.completionTokens) || 0);
-      buckets[idx].cost += Number(r.cost) || 0;
+    for (const r of rows) {
+      const t = new Date(r.timestamp).getTime();
+      if (t < startTime || t > now) continue;
+      const idx = Math.min(Math.floor((t - startTime) / bucketMs), bucketCount - 1);
+      if (idx >= 0 && idx < bucketCount) {
+        buckets[idx].tokens += (Number(r.promptTokens) || 0) + (Number(r.completionTokens) || 0);
+        buckets[idx].cost += Number(r.cost) || 0;
+      }
     }
     return buckets;
   }

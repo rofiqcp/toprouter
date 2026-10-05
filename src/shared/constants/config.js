@@ -9,15 +9,15 @@ export const APP_CONFIG = {
 
 // GitHub configuration
 export const GITHUB_CONFIG = {
-  changelogUrl: "https://raw.githubusercontent.com/decolua/9router/refs/heads/master/CHANGELOG.md",
-  donateUrl: "https://9router.com/api/donate",
+  changelogUrl: "https://raw.githubusercontent.com/rofiqcp/toprouter/refs/heads/main/CHANGELOG.md",
+  donateUrl: "https://github.com/rofiqcp/toprouter",
 };
 
-// Updater configuration
+// TopRouter source deployment configuration
 export const UPDATER_CONFIG = {
-  npmPackageName: "9router",
-  installCmd: "npm i -g 9router",
-  installCmdLatest: "npm i -g 9router@latest --prefer-online",
+  npmPackageName: "toprouter",
+  installCmd: "git -C /home/sirobo/toprouter pull --ff-only origin main",
+  installCmdLatest: "git -C /home/sirobo/toprouter pull --ff-only origin main && cd /home/sirobo/toprouter && npm install --prefer-online && npm run build && pm2 restart toprouter --update-env",
   shutdownCountdownSec: 3,
   exitDelayMs: 500,
   statusPort: 20129,

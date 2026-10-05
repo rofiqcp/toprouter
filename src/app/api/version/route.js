@@ -1,19 +1,27 @@
 import https from "https";
 import pkg from "../../../../package.json" with { type: "json" };
 
-const NPM_PACKAGE_NAME = "9router";
-const VERSION_CACHE_TTL_MS = 3600000; // cache npm latest lookup for 1h
+const TOPROUTER_VERSION_MANIFEST =
+  process.env.TOPROUTER_VERSION_MANIFEST ||
+  "https://raw.githubusercontent.com/rofiqcp/toprouter/main/package.json";
+const VERSION_CACHE_TTL_MS = 3600000;
 
-// Survive hot reload; one cache per process
-const versionCache = (global.__npmVersionCache ??= { value: null, fetchedAt: 0 });
+const versionCache = (global.__toprouterVersionCache ??= { value: null, fetchedAt: 0 });
 
-// Fetch latest version from npm registry
 function fetchLatestVersion() {
   return new Promise((resolve) => {
     const req = https.get(
-      `https://registry.npmjs.org/${NPM_PACKAGE_NAME}/latest`,
-      { timeout: 4000 },
+      TOPROUTER_VERSION_MANIFEST,
+      {
+        timeout: 4000,
+        headers: { "User-Agent": "TopRouter-Version-Check" },
+      },
       (res) => {
+        if (res.statusCode && res.statusCode >= 400) {
+          res.resume();
+          resolve(null);
+          return;
+        }
         let data = "";
         res.on("data", (chunk) => (data += chunk));
         res.on("end", () => {
@@ -31,11 +39,11 @@ function fetchLatestVersion() {
 }
 
 function compareVersions(a, b) {
-  const pa = a.split(".").map(Number);
-  const pb = b.split(".").map(Number);
+  const pa = String(a).split(".").map(Number);
+  const pb = String(b).split(".").map(Number);
   for (let i = 0; i < 3; i++) {
-    if (pa[i] > pb[i]) return 1;
-    if (pa[i] < pb[i]) return -1;
+    if ((pa[i] || 0) > (pb[i] || 0)) return 1;
+    if ((pa[i] || 0) < (pb[i] || 0)) return -1;
   }
   return 0;
 }
@@ -53,9 +61,14 @@ async function getLatestVersionCached() {
 }
 
 export async function GET() {
-  const latestVersion = await getLatestVersionCached();
   const currentVersion = pkg.version;
+  const latestVersion = await getLatestVersionCached();
   const hasUpdate = latestVersion ? compareVersions(latestVersion, currentVersion) > 0 : false;
 
-  return Response.json({ currentVersion, latestVersion, hasUpdate });
+  return Response.json({
+    product: "TopRouter",
+    currentVersion,
+    latestVersion,
+    hasUpdate,
+  });
 }

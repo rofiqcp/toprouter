@@ -11,6 +11,8 @@ const execAsync = promisify(exec);
 
 const getConfigDir = () => path.join(os.homedir(), ".config", "opencode");
 const getConfigPath = () => path.join(getConfigDir(), "opencode.json");
+const PROVIDER_NAME = "toprouter";
+const LEGACY_PROVIDER_NAME = "9router";
 
 // Check if opencode CLI is installed (via which/where or config file exists)
 const checkOpenCodeInstalled = async () => {
@@ -50,7 +52,7 @@ const readConfig = async () => {
 
 const hasTopRouterConfig = (config) => {
   if (!config?.provider) return false;
-  return !!config.provider["9router"];
+  return !!(config.provider[PROVIDER_NAME] || config.provider[LEGACY_PROVIDER_NAME]);
 };
 
 // GET - Check opencode CLI and read current settings
@@ -67,7 +69,7 @@ export async function GET() {
     }
 
     const config = await readConfig();
-    const providerConfig = config?.provider?.["9router"];
+    const providerConfig = config?.provider?.[PROVIDER_NAME] || config?.provider?.[LEGACY_PROVIDER_NAME];
     const modelMap = providerConfig?.models || {};
 
     return NextResponse.json({
@@ -77,7 +79,7 @@ export async function GET() {
       configPath: getConfigPath(),
         opencode: {
           models: Object.keys(modelMap),
-          activeModel: config?.model?.startsWith("9router/") ? config.model.replace(/^9router\//, "") : null,
+          activeModel: [PROVIDER_NAME, LEGACY_PROVIDER_NAME].some((p) => config?.model?.startsWith(`${p}/`)) ? config.model.replace(/^(?:toprouter|9router)\//, "") : null,
           baseURL: providerConfig?.options?.baseURL || null,
         },
     });
@@ -112,14 +114,14 @@ export async function POST(request) {
     } catch { /* No existing config */ }
 
     const normalizedBaseUrl = baseUrl.endsWith("/v1") ? baseUrl : `${baseUrl}/v1`;
-    const keyToUse = apiKey || "sk_9router";
+    const keyToUse = apiKey || "sk_toprouter";
     const effectiveSubagentModel = subagentModel || modelsArray[0];
 
     // Ensure provider object
     if (!config.provider) config.provider = {};
 
-    // Preserve any existing 9router provider entry and its models
-    const existingProvider = config.provider["9router"] || { npm: "@ai-sdk/openai-compatible", options: {}, models: {} };
+    // Preserve an existing TopRouter provider entry and migrate the legacy id when present
+    const existingProvider = config.provider[PROVIDER_NAME] || config.provider[LEGACY_PROVIDER_NAME] || { npm: "@ai-sdk/openai-compatible", options: {}, models: {} };
 
     // Merge options (overwrite baseURL/apiKey)
     existingProvider.options = {
@@ -137,8 +139,9 @@ export async function POST(request) {
       existingProvider.models[m] = { name: m, modalities: { input: ["text", "image"], output: ["text"] } };
     }
 
-    // Save merged provider back
-    config.provider["9router"] = existingProvider;
+    // Save merged provider under the TopRouter id and remove the legacy id
+    config.provider[PROVIDER_NAME] = existingProvider;
+    delete config.provider[LEGACY_PROVIDER_NAME];
 
     // Set the active model: prefer explicit activeModel, else first of modelsArray
     // If activeModel is explicitly empty string, clear the model
@@ -147,7 +150,7 @@ export async function POST(request) {
     } else {
       const finalActive = activeModel || modelsArray[0];
       if (finalActive) {
-        config.model = `9router/${finalActive}`;
+        config.model = `${PROVIDER_NAME}/${finalActive}`;
       }
     }
 
@@ -156,7 +159,7 @@ export async function POST(request) {
     config.agent.explorer = {
       description: "Fast explorer subagent for codebase exploration",
       mode: "subagent",
-      model: `9router/${effectiveSubagentModel}`,
+      model: `${PROVIDER_NAME}/${effectiveSubagentModel}`,
     };
 
     await fs.writeFile(configPath, JSON.stringify(config, null, 2));
@@ -191,7 +194,7 @@ export async function PATCH(request) {
 
     if (clearActiveModel === true) {
       // Clear active model but keep models in the list
-      if (config.model?.startsWith("9router/")) {
+      if ([PROVIDER_NAME, LEGACY_PROVIDER_NAME].some((p) => config.model?.startsWith(`${p}/`))) {
         config.model = "";
       }
     }
@@ -227,26 +230,30 @@ export async function DELETE(request) {
     }
 
     // If specific model provided, remove just that model
-    if (modelToRemove && config.provider?.["9router"]?.models) {
-      delete config.provider["9router"].models[modelToRemove];
+    const providerId = config.provider?.[PROVIDER_NAME] ? PROVIDER_NAME : (config.provider?.[LEGACY_PROVIDER_NAME] ? LEGACY_PROVIDER_NAME : null);
+    if (modelToRemove && providerId && config.provider?.[providerId]?.models) {
+      delete config.provider[providerId].models[modelToRemove];
       
       // If no models left, remove the provider
-      if (Object.keys(config.provider["9router"].models).length === 0) {
-        delete config.provider["9router"];
-        if (config.model?.startsWith("9router/")) delete config.model;
-      } else if (config.model === `9router/${modelToRemove}`) {
-        // If removed model was active, switch to first remaining model
-        const remainingModels = Object.keys(config.provider["9router"].models);
-        config.model = `9router/${remainingModels[0]}`;
+      if (Object.keys(config.provider[providerId].models).length === 0) {
+        delete config.provider[providerId];
+        if ([PROVIDER_NAME, LEGACY_PROVIDER_NAME].some((p) => config.model?.startsWith(`${p}/`))) delete config.model;
+      } else if ([PROVIDER_NAME, LEGACY_PROVIDER_NAME].some((p) => config.model === `${p}/${modelToRemove}`)) {
+        // If removed model was active, switch to first remaining model.
+        const remainingModels = Object.keys(config.provider[providerId].models);
+        config.model = `${PROVIDER_NAME}/${remainingModels[0]}`;
       }
     } else {
-      // No specific model - remove entire 9router provider
-      if (config.provider) delete config.provider["9router"];
-      if (config.model?.startsWith("9router/")) delete config.model;
+      // No specific model - remove current and legacy TopRouter provider ids
+      if (config.provider) {
+        delete config.provider[PROVIDER_NAME];
+        delete config.provider[LEGACY_PROVIDER_NAME];
+      }
+      if ([PROVIDER_NAME, LEGACY_PROVIDER_NAME].some((p) => config.model?.startsWith(`${p}/`))) delete config.model;
     }
 
     // Remove subagent configuration
-    if (config.agent?.explorer?.model?.startsWith("9router/")) {
+    if ([PROVIDER_NAME, LEGACY_PROVIDER_NAME].some((p) => config.agent?.explorer?.model?.startsWith(`${p}/`))) {
       delete config.agent.explorer;
       // Clean up empty agent object
       if (Object.keys(config.agent).length === 0) delete config.agent;

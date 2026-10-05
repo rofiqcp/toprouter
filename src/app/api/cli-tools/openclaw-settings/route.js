@@ -20,6 +20,8 @@ const resolveAgentModel = (m) => {
 
 const getOpenClawDir = () => path.join(os.homedir(), ".openclaw");
 const getOpenClawSettingsPath = () => path.join(getOpenClawDir(), "openclaw.json");
+const PROVIDER_NAME = "toprouter";
+const LEGACY_PROVIDER_NAME = "9router";
 
 // Check if openclaw CLI is installed (via which/where or config file exists)
 const checkOpenClawInstalled = async () => {
@@ -59,16 +61,16 @@ const readSettings = async () => {
 // Check if settings has TopRouter config
 const hasTopRouterConfig = (settings) => {
   if (!settings || !settings.models || !settings.models.providers) return false;
-  return !!settings.models.providers["9router"];
+  return !!(settings.models.providers[PROVIDER_NAME] || settings.models.providers[LEGACY_PROVIDER_NAME]);
 };
 
-// Read per-agent models.json and return current model id (without "9router/" prefix)
+// Read per-agent models.json and return current model id.
 const readAgentModel = async (agentDir) => {
   try {
     const modelsPath = path.join(agentDir, "models.json");
     const content = await fs.readFile(modelsPath, "utf-8");
     const data = JSON.parse(content);
-    const models = data?.providers?.["9router"]?.models;
+    const models = data?.providers?.[PROVIDER_NAME]?.models || data?.providers?.[LEGACY_PROVIDER_NAME]?.models;
     return models?.[0]?.id || null;
   } catch {
     return null;
@@ -125,7 +127,7 @@ const writeAgentModels = async (agentDir, model, baseUrl, apiKey) => {
   } catch { /* No existing */ }
 
   if (!existing.providers) existing.providers = {};
-  existing.providers["9router"] = {
+  existing.providers[PROVIDER_NAME] = {
     baseUrl,
     apiKey: apiKey || "your_api_key",
     api: "openai-completions",
@@ -163,11 +165,11 @@ export async function POST(request) {
     if (!settings.models.providers) settings.models.providers = {};
 
     const normalizedBaseUrl = baseUrl.endsWith("/v1") ? baseUrl : `${baseUrl}/v1`;
-    const fullModelId = `9router/${model}`;
+    const fullModelId = `${PROVIDER_NAME}/${model}`;
 
     // Remove all old 9router/* entries from agents.defaults.models
     Object.keys(settings.agents.defaults.models)
-      .filter((k) => k.startsWith("9router/"))
+      .filter((k) => [PROVIDER_NAME, LEGACY_PROVIDER_NAME].some((p) => k.startsWith(`${p}/`)))
       .forEach((k) => { delete settings.agents.defaults.models[k]; });
 
     // Update default model
@@ -179,14 +181,14 @@ export async function POST(request) {
 
     // Add fresh 9router models to allowlist
     allModelIds.forEach((m) => {
-      settings.agents.defaults.models[`9router/${m}`] = {};
+      settings.agents.defaults.models[`${PROVIDER_NAME}/${m}`] = {};
     });
 
     // Remove old 9router model from each agent in agents.list. The
     // model field may be a plain string or `{ primary, fallbacks }`.
     if (settings.agents.list) {
       settings.agents.list = settings.agents.list.map((agent) => {
-        if (resolveAgentModel(agent.model).startsWith("9router/")) {
+        if ([PROVIDER_NAME, LEGACY_PROVIDER_NAME].some((p) => resolveAgentModel(agent.model).startsWith(`${p}/`))) {
           const { model: _, ...rest } = agent;
           return rest;
         }
@@ -195,18 +197,20 @@ export async function POST(request) {
     }
 
     // Update models.providers.9router with all models
-    settings.models.providers["9router"] = {
+    settings.models.providers[PROVIDER_NAME] = {
       baseUrl: normalizedBaseUrl,
       apiKey: apiKey || "your_api_key",
       api: "openai-completions",
       models: [...allModelIds].map((m) => ({ id: m, name: m.split("/").pop() || m })),
     };
 
+    delete settings.models.providers[LEGACY_PROVIDER_NAME];
+
     // Set per-agent model in agents.list and write models.json
     if (settings.agents.list) {
       settings.agents.list = settings.agents.list.map((agent) => {
         const agentModel = agentModels[agent.id];
-        if (agentModel) return { ...agent, model: `9router/${agentModel}` };
+        if (agentModel) return { ...agent, model: `${PROVIDER_NAME}/${agentModel}` };
         return agent;
       });
 
@@ -256,7 +260,8 @@ export async function DELETE() {
 
     // Remove TopRouter from models.providers
     if (settings.models && settings.models.providers) {
-      delete settings.models.providers["9router"];
+      delete settings.models.providers[PROVIDER_NAME];
+      delete settings.models.providers[LEGACY_PROVIDER_NAME];
       
       // Remove providers object if empty
       if (Object.keys(settings.models.providers).length === 0) {
@@ -266,7 +271,7 @@ export async function DELETE() {
 
     // Remove 9router models from agents.defaults.models allowlist
     if (settings.agents?.defaults?.models) {
-      const keysToRemove = Object.keys(settings.agents.defaults.models).filter((k) => k.startsWith("9router/"));
+      const keysToRemove = Object.keys(settings.agents.defaults.models).filter((k) => [PROVIDER_NAME, LEGACY_PROVIDER_NAME].some((p) => k.startsWith(`${p}/`)));
       for (const key of keysToRemove) {
         delete settings.agents.defaults.models[key];
       }
@@ -276,7 +281,7 @@ export async function DELETE() {
     }
 
     // Reset agents.defaults.model.primary if it uses 9router
-    if (settings.agents?.defaults?.model?.primary?.startsWith("9router/")) {
+    if ([PROVIDER_NAME, LEGACY_PROVIDER_NAME].some((p) => settings.agents?.defaults?.model?.primary?.startsWith(`${p}/`))) {
       delete settings.agents.defaults.model.primary;
     }
 
