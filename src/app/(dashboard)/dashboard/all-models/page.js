@@ -1,10 +1,14 @@
 "use client";
 import {useCallback,useEffect,useState} from "react";
+import BenchmarkLeaderboard from "./components/BenchmarkLeaderboard";
 export default function AllModelsPage(){
  const [models,setModels]=useState([]),[total,setTotal]=useState(0);
  const [jobs,setJobs]=useState([]),[query,setQuery]=useState("");
  const [offset,setOffset]=useState(0),[busy,setBusy]=useState(""),[error,setError]=useState("");
  const [sort,setSort]=useState("provider"),[maxModels,setMaxModels]=useState(100);
+ const [benchProfile,setBenchProfile]=useState("streaming"),[benchRepeats,setBenchRepeats]=useState(5);
+ const [benchModels,setBenchModels]=useState(1),[benchMaxOutput,setBenchMaxOutput]=useState(128);
+ const [benchMaxRequests,setBenchMaxRequests]=useState(20),[benchMaxUsd,setBenchMaxUsd]=useState(3);
  const load=useCallback(async()=>{
   try{
    const params=new URLSearchParams({q:query,sort,limit:"100",offset:String(offset)});
@@ -18,6 +22,7 @@ export default function AllModelsPage(){
   const messages={
    "import-all":"Import models from every active provider? This does not publish them on the public endpoint.",
    "test-all":"Test ALL models one by one? This sends paid inference requests and may consume provider credits.",
+   "benchmark-all":"Run measured "+benchProfile+" benchmark: "+benchModels+" models × "+benchRepeats+" real requests (limit "+benchMaxRequests+"). This may spend provider credits. Est. budget is not a guaranteed billing cap when provider prices/usage are missing. Continue?",
    "clear-imported":"Delete imported catalog rows? Native models, providers and API keys are retained.",
    "deactivate-all":"Deactivate all All Models catalog rows? Provider accounts are retained.",
    "activate-all":"Reactivate all catalog entries (does not change provider accounts)?"
@@ -25,7 +30,10 @@ export default function AllModelsPage(){
   if(!window.confirm(messages[type]))return;
   setBusy(type);setError("");
   try{const r=await fetch("/api/model-jobs",{method:"POST",headers:{"Content-Type":"application/json"},
-    body:JSON.stringify({type,options:{maxModels,allowPaid:type==="test-all"}})});
+    body:JSON.stringify({type,options:{maxModels:type==="benchmark-all"?benchModels:maxModels,
+     allowPaid:["test-all","benchmark-all"].includes(type),
+     profile:benchProfile,repeats:benchRepeats,maxOutputTokens:benchMaxOutput,
+     maxRequests:benchMaxRequests,maxEstimatedUsd:benchMaxUsd}})});
    const d=await r.json();if(!r.ok)throw Error(d.error||"Could not queue job");await load();
   }catch(e){setError(e.message)}finally{setBusy("")}
  }
@@ -49,6 +57,28 @@ export default function AllModelsPage(){
      onChange={e=>setMaxModels(Math.max(1,Math.min(10000,Number(e.target.value)||1)))}
      className="w-24 rounded border border-border bg-transparent px-2 py-1.5 text-text-main"/>
    </label>
+  <section className="rounded-xl border border-border bg-card p-3 space-y-3" aria-label="Benchmark Jobs">
+    <h2 className="font-semibold text-sm">Benchmark All — paid, bounded measurement</h2>
+    <div className="flex flex-wrap gap-3 text-xs">
+     <label>Profile <select aria-label="Benchmark job profile" value={benchProfile} onChange={e=>setBenchProfile(e.target.value)} className="block rounded border border-border bg-card p-2 mt-1">
+      <option value="streaming">Streaming (TTFT/TPS)</option><option value="latency">Latency</option>
+      <option value="stability">Stability</option><option value="quality">JSON conformance</option>
+     </select></label>
+     {[[benchModels,setBenchModels,"Models",1,12],[benchRepeats,setBenchRepeats,"Repeats / model",5,50],
+       [benchMaxOutput,setBenchMaxOutput,"Output cap / request",16,256],
+       [benchMaxRequests,setBenchMaxRequests,"Max paid requests",5,200],
+       [benchMaxUsd,setBenchMaxUsd,"Estimated USD ceiling",1,100]].map(([v,set,label,min,max])=>
+      <label key={label}>{label}<input aria-label={label} type="number" min={min} max={max} value={v}
+       onChange={e=>set(Math.max(min,Math.min(max,Number(e.target.value)||min)))}
+       className="block mt-1 w-32 rounded border border-border bg-transparent p-2"/></label>)}
+    </div>
+    <p className="text-xs text-text-muted">Total planned requests: {benchModels*benchRepeats}. Requires explicit confirmation. Usage and pricing can be missing, so USD cap is an estimate, not a guaranteed provider charge. Unverified models never receive a fabricated score.</p>
+    <button type="button" disabled={!!busy||benchModels*benchRepeats>benchMaxRequests}
+      onClick={()=>action("benchmark-all")}
+      className="rounded-lg bg-primary px-3 py-2 text-xs text-white disabled:opacity-40">
+      {busy==="benchmark-all"?"Queueing...":"Benchmark All"}
+    </button>
+   </section>
   <p className="text-xs text-text-muted">Import creates catalog snapshots, not published routes. Test All is sequential, sends real inference and requires confirmation. Delete does not remove provider credentials.</p>
   {error&&<p role="alert" className="rounded border border-red-500/40 p-3 text-xs text-red-400">{error}</p>}
   <section className="rounded-xl border border-border bg-card p-4">
@@ -101,5 +131,6 @@ export default function AllModelsPage(){
      <button disabled={offset+100>=total} onClick={()=>setOffset(offset+100)}>Next</button></div>
    </div>
   </section>
+  <BenchmarkLeaderboard />
  </main>
 }

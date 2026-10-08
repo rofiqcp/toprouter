@@ -151,3 +151,6 @@ database.json.*
 /.next-p1-stable-prod/
 
 /.next-p1-secure-prod/
+
+/.next-p2-benchmark-prod/
+/.qa-p2/

@@ -9,6 +9,7 @@ import { getCapabilitiesForModel } from "../providers/capabilities.js";
 import { extractTextContent } from "../translator/formats/gemini.js";
 import {readHealth,recordHealth,claimProbe,cooldownPolicy as normalPolicy} from "../../src/lib/models/modelControl.js";
 import {randomUUID} from "node:crypto";
+import {recommendBenchmarked,benchmarkCanaryMode} from "../../src/lib/models/benchmarkRouting.js";
 async function availableModels(models,policy){
  if(!normalPolicy(policy).enabled)return {models,skipped:[],earliest:0};
  const keep=[],skipped=[];
@@ -380,6 +381,34 @@ export async function handleComboChat({ body, models, handleSingleModel, log, co
       if (smartMode()==="active") {
         rotatedModels=autoSwitch ? reorderByCapabilities(ranked.ordered,detectRequiredCapabilities(body)) : ranked.ordered;
       }
+    }
+  }
+
+  // P2 benchmark policy is explicitly opt-in. Even with active P2.1, the
+  // benchmark path requires a separate canary flag and mature comparable
+  // scores for EVERY candidate; otherwise the historical order is unchanged.
+  if(comboStrategy==="fallback" && rotatedModels.length>1 &&
+      ["true","1"].includes(String(process.env.TOPROUTER_BENCHMARK_SHADOW||"false").toLowerCase())){
+    try{
+      const report=await recommendBenchmarked(rotatedModels,{profile:"streaming"});
+      const gate=benchmarkCanaryMode(routingGroup?.parentTraceId);
+      const willCanary=report.eligible&&gate.mode==="canary";
+      if(routingGroup){
+        routingGroup.routingEvents ||= [];
+        if(routingGroup.routingEvents.length<20)routingGroup.routingEvents.push({
+          type:"benchmark-routing",mode:willCanary?"canary":"shadow",
+          baseline:report.baseline,recommended:report.recommended,
+          selected:willCanary?report.recommended:report.baseline,
+          reason:report.reason,scores:report.scores.slice(0,12),
+          version:report.version,
+        });
+      }
+      if(willCanary){
+        const proposal=autoSwitch?reorderByCapabilities(report.ordered,detectRequiredCapabilities(body)):report.ordered;
+        rotatedModels=proposal;
+      }
+    }catch(e){
+      log.warn("ROUTING","Benchmark shadow lookup unavailable; legacy order preserved",{reason:String(e.message).slice(0,80)});
     }
   }
 

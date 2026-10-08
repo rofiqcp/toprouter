@@ -4,7 +4,24 @@ const iso=()=>new Date().toISOString();
 const parsed=v=>{try{return JSON.parse(v)}catch{return {}}};
 const display=r=>r?{...r,options:parsed(r.options)}:null;
 export async function createJob(type,options={}){
- if(!["import-all","test-all","clear-imported","deactivate-all","activate-all"].includes(type))throw Error("Unknown job type");
+ if(!["import-all","test-all","benchmark-all","clear-imported","deactivate-all","activate-all"].includes(type))throw Error("Unknown job type");
+ const safe={maxModels:Math.max(1,Math.min(type==="benchmark-all"?12:10000,Number(options.maxModels)|| (type==="benchmark-all"?1:1000))),
+  allowPaid:options.allowPaid===true};
+ if(["test-all","benchmark-all"].includes(type)&&!safe.allowPaid)
+  throw Error("Paid inference testing requires explicit confirmation");
+ if(type==="benchmark-all"){
+  const {BENCH_PROFILES}=await import("./benchmarkMetrics.js");
+  safe.profile=String(options.profile||"streaming");
+  if(!BENCH_PROFILES[safe.profile])throw Error("Unsupported benchmark profile");
+  safe.repeats=Math.max(5,Math.min(50,Number(options.repeats)||5));
+  safe.maxOutputTokens=Math.max(16,Math.min(256,Number(options.maxOutputTokens)||BENCH_PROFILES[safe.profile].maxOutputTokens));
+  safe.maxRequests=Math.max(5,Math.min(200,Number(options.maxRequests)||20));
+  if(safe.maxModels*safe.repeats>safe.maxRequests)
+   throw Error("Selected model count × repeats exceeds maximum paid requests");
+  safe.maxEstimatedUsd=Math.max(0,Math.min(100,Number(options.maxEstimatedUsd)||3));
+  safe.dryRun=false;
+ }
+
  const db=await modelDb();
  // Only one mutation job at a time. Delete/Import/Test must never race
  // and resurrect rows or test a catalog while it is being deleted.
@@ -13,9 +30,6 @@ export async function createJob(type,options={}){
   if(prior.type===type)return {job:await getJob(prior.id),existing:true};
   throw Error("Another model job is already active; wait or cancel it first");
  }
- const safe={maxModels:Math.max(1,Math.min(10000,Number(options.maxModels)||1000)),
-  allowPaid:options.allowPaid===true};
- if(type==="test-all"&&!safe.allowPaid)throw Error("Testing may spend provider credits; explicit paid-test confirmation required");
  const id=randomUUID(),at=iso();
  try {
   await db.run("INSERT INTO modeljobs(id,type,state,options,createdat,updatedat) VALUES(?,?,'queued',?,?,?)",

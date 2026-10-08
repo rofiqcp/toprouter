@@ -6,6 +6,9 @@ import { getProviderConnections } from "../src/lib/db/repos/connectionsRepo.js";
 import { inferCatalogModelKind } from "../src/shared/utils/modelTestResult.js";
 import { modelDb,saveCatalogBatch,saveCatalogTest,deleteCatalog } from "../src/lib/models/modelControl.js";
 import { acquireJob,heartbeat,updateJob,saveJobItem,nextJobItem,finishJobItem } from "../src/lib/models/modelJobs.js";
+import {createHash} from "node:crypto";
+import {BENCH_PROFILES} from "../src/lib/models/benchmarkMetrics.js";
+import {createBenchmarkRun,recordBenchmarkSample,readRunSamples,summarizeRun,benchmarkDb} from "../src/lib/models/benchmarkRepo.js";
 
 const workerId="model-worker-"+randomUUID();
 const BASE=process.env.TOPROUTER_WORKER_BASE_URL||"http://127.0.0.1:20128";
@@ -39,7 +42,7 @@ async function initialize(job){
    // deduplicates the resulting provider/model catalog.
    list.push({id:c.id,provider:c.provider,connectionid:c.id});
   }
- } else if(job.type==="test-all"){
+ } else if(job.type==="test-all"||job.type==="benchmark-all"){
   list=await db.all("SELECT id AS modelid,provider FROM modelcatalog WHERE enabled=1 AND kind='llm' ORDER BY provider,model LIMIT ?",[limit]);
  } else {
   list=[{id:job.type,provider:"catalog"}];
@@ -64,6 +67,33 @@ async function processItem(job,item){
    return {...m,kind:inferCatalogModelKind(m||{})};
   }));
   return {ok:count>0,count,error:count?"":"Provider returned an empty model catalog"};
+ }
+ if(job.type==="benchmark-all"){
+  const {profile,repeats,maxOutputTokens,maxEstimatedUsd}=job.options;
+  const selected=BENCH_PROFILES[profile];
+  const runId=await createBenchmarkRun({jobId:job.id,modelId:item.modelid,
+    profile,repeats,maxOutputTokens,
+    promptHash:createHash("sha256").update(selected.prompt).digest("hex")});
+  const existing=await readRunSamples(runId);
+  const db=await benchmarkDb();
+  const jobSpend=async()=>db.get("SELECT COALESCE(SUM(estimatedcostusd),0) AS spent,COUNT(*) AS attempts,COUNT(estimatedcostusd) AS priced FROM modelbenchmarksamples WHERE runid LIKE ?",[job.id+":%"]);
+  // Stop before dispatch if *estimated* spent across every model in this job
+  // meets the approved ceiling. Unknown usage/pricing cannot guarantee USD.
+  for(let index=existing.length;index<repeats;index++){
+   const spent=await jobSpend();
+   if(Number(spent.spent)>=maxEstimatedUsd){
+    await summarizeRun({runId,modelId:item.modelid,profile});
+    return {ok:false,error:"Benchmark estimated USD budget reached"};
+   }
+   let result;
+   try{result=await local("/api/benchmark/probe","POST",{model:item.modelid,profile,maxOutputTokens});}
+   catch(error){result={ok:false,status:0,stream:selected.stream,errorCategory:"probe-transport",error:String(error.message||error).slice(0,120)};}
+   await recordBenchmarkSample({runId,modelId:item.modelid,profile,index,result});
+   await sleep(200);
+  }
+  const summary=await summarizeRun({runId,modelId:item.modelid,profile});
+  return {ok:summary.successes>0,latencyMs:summary.latencyP50Ms,
+   status:summary.successes>0?200:503,error:summary.successes>0?null:"No successful benchmark responses"};
  }
  if(job.type==="test-all"){
   const started=Date.now();

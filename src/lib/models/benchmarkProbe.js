@@ -1,0 +1,85 @@
+import {BENCH_PROFILES} from "./benchmarkMetrics.js";
+// No prompts, responses, credentials or raw SSE bytes are persisted.
+const safeNum=x=>x!==null&&x!==undefined&&Number.isFinite(Number(x))&&Number(x)>=0?Number(x):null;
+const elapsed=start=>Math.round(performance.now()-start);
+const category=(status,error)=>error?.name==="TimeoutError"||error?.name==="AbortError"?"timeout":status===429?"rate-limited":status>=500?"server-error":status>=400?"client-error":"invalid-response";
+const evaluate=(text,profile)=>{
+ if(profile!=="quality")return null;
+ try{return JSON.parse(text.trim())?.ready===true}catch{return false}
+};
+export async function probeBenchmark({model,profile="streaming",maxOutputTokens=128,headers,baseUrl="http://127.0.0.1:20128",price=null,fetchImpl=fetch}){
+ if(typeof model!=="string"||model.length>300||!model.includes("/"))throw Error("Model must be provider/model");
+ if(!BENCH_PROFILES[profile])throw Error("Unsupported benchmark profile");
+ if(!/^http:\/\/(?:127\.0\.0\.1|localhost):\d{2,5}$/.test(baseUrl))throw Error("Benchmark target must be local gateway");
+ const cfg=BENCH_PROFILES[profile],stream=cfg.stream,limit=Math.max(16,Math.min(256,Number(maxOutputTokens)||cfg.maxOutputTokens));
+ const payload={model,stream,max_tokens:limit,temperature:0,messages:[{role:"user",content:cfg.prompt}]};
+ if(stream)payload.stream_options={include_usage:true};
+ const start=performance.now(),base={model,profile,stream,ok:false,status:0,e2eMs:null,ttftMs:null,tpotMs:null,outputTps:null,inputTokens:null,outputTokens:null,estimatedCostUsd:null,qualityPass:null,errorCategory:null};
+ let response;
+ try{
+  response=await fetchImpl(baseUrl+"/api/v1/chat/completions",{method:"POST",headers,
+   body:JSON.stringify(payload),signal:AbortSignal.timeout(30000)});
+  base.status=response.status;
+  if(!response.ok){await response.body?.cancel().catch(()=>{});return {...base,e2eMs:elapsed(start),errorCategory:category(response.status)};}
+  let output="",inputTokens=null,outputTokens=null,ttftMs=null,error=false;
+  const readUsage=u=>{
+   if(!u||typeof u!=="object")return;
+   inputTokens=safeNum(u.prompt_tokens??u.input_tokens);
+   outputTokens=safeNum(u.completion_tokens??u.output_tokens);
+  };
+  if(stream){
+   if(!response.headers.get("content-type")?.includes("text/event-stream")){
+    await response.body?.cancel().catch(()=>{});
+    return {...base,e2eMs:elapsed(start),errorCategory:"not-streamed"};
+   }
+   const reader=response.body.getReader(),decoder=new TextDecoder();
+   let pending="",finished=false;
+   const processFrame=frame=>{
+    if(frame.split(/\r?\n/).some(line=>/^event:\s*error\s*$/i.test(line)))error=true;
+    const data=frame.split(/\r?\n/).filter(line=>line.startsWith("data:")).map(line=>line.slice(5).trimStart()).join("\n").trim();
+    if(!data)return;
+    if(data==="[DONE]"){finished=true;return;}
+    try{
+     const d=JSON.parse(data);
+     if(d?.error||d?.is_error===true){error=true;return;}
+     readUsage(d.usage);
+     const delta=d.choices?.[0]?.delta;
+     const text=delta?.content??delta?.text??"";
+     if(typeof text==="string"&&text){
+      if(ttftMs===null)ttftMs=elapsed(start);
+      output+=(output.length<10000?text.slice(0,10000-output.length):"");
+     }
+    }catch{error=true}
+   };
+   while(true){
+    const chunk=await reader.read();
+    if(chunk.done)break;
+    pending+=decoder.decode(chunk.value,{stream:true});
+    const frames=pending.split(/\r?\n\r?\n/);pending=frames.pop()||"";
+    for(const frame of frames)processFrame(frame);
+    if(pending.length>65536){error=true;await reader.cancel().catch(()=>{});break;}
+   }
+   if(pending.trim())processFrame(pending);
+   if(!finished)error=true;
+  }else{
+   const json=await response.json().catch(()=>null);
+   if(!json||json.error||json.is_error){error=true;}
+   else{
+    output=String(json.choices?.[0]?.message?.content??json.output_text??"").slice(0,10000);
+    readUsage(json.usage);
+   }
+  }
+  const e2eMs=elapsed(start);
+  const ok=!error&&output.trim().length>0;
+  const decodeMs=ttftMs===null?null:Math.max(1,e2eMs-ttftMs);
+  const tpotMs=decodeMs!==null&&outputTokens>1?Math.round(100*decodeMs/(outputTokens-1))/100:null;
+  const outputTps=decodeMs!==null&&outputTokens>1?Math.round(100*1000*(outputTokens-1)/decodeMs)/100:null;
+  const estimatedCostUsd=price&&inputTokens!==null&&outputTokens!==null&&
+   Number.isFinite(Number(price.input))&&Number.isFinite(Number(price.output))?
+   Math.round(1e8*(inputTokens*Number(price.input)+outputTokens*Number(price.output))/1e6)/1e8:null;
+  return {...base,ok,status:response.status,e2eMs,ttftMs,tpotMs,outputTps,
+   inputTokens,outputTokens,estimatedCostUsd,
+   qualityPass:ok?evaluate(output,profile):null,
+   errorCategory:ok?null:error?"upstream-stream-or-payload-error":"empty-output"};
+ }catch(e){return {...base,e2eMs:elapsed(start),errorCategory:category(base.status,e)};}
+}
