@@ -11,10 +11,18 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawn } from "node:child_process";
+import { createServer } from "node:net";
 
 const root = process.cwd();
 const dir = mkdtempSync(join(tmpdir(), "toprouter-p0-isolated-"));
-const port = 21800 + Math.floor(Math.random() * 1000);
+const port = await new Promise((resolvePort, rejectPort) => {
+  const socket = createServer();
+  socket.once("error", rejectPort);
+  socket.listen(0, "127.0.0.1", () => {
+    const reserved = socket.address().port;
+    socket.close(() => resolvePort(reserved));
+  });
+});
 const base = "http://127.0.0.1:" + port;
 let child;
 let diagnostics = "";

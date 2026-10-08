@@ -80,8 +80,9 @@ export default function APIPageClient({ machineId }) {
   // Client-side local/remote detection (UI hint only, not a security gate)
   const [isRemoteHost, setIsRemoteHost] = useState(false);
   useEffect(() => {
-    if (typeof window !== "undefined")
-      setIsRemoteHost(!["localhost", "127.0.0.1", "::1"].includes(window.location.hostname));
+    const frame = requestAnimationFrame(() =>
+      setIsRemoteHost(!["localhost", "127.0.0.1", "::1"].includes(window.location.hostname)));
+    return () => cancelAnimationFrame(frame);
   }, []);
 
   const { copied, copy } = useCopyToClipboard();
@@ -171,7 +172,7 @@ export default function APIPageClient({ machineId }) {
   }, []);
 
   // Trust user intent (settingsEnabled): UI stays "enabled" while watchdog restarts process
-  const syncTunnelStatus = async () => {
+  async function syncTunnelStatus() {
     try {
       const statusRes = await fetch("/api/tunnel/status", { cache: "no-store" });
       if (!statusRes.ok) return;
@@ -189,9 +190,9 @@ export default function APIPageClient({ machineId }) {
       setTsEnabled(tsEn);
       updateReachable(null, tsClientReachableRef, tsMissRef, setTsReachable, tsEverReachableRef, setTsEverReachable);
     } catch { /* ignore poll errors */ }
-  };
+  }
 
-  const loadSettings = async () => {
+  async function loadSettings() {
     setTunnelChecking(true);
     try {
       const [settingsRes, statusRes] = await Promise.all([
@@ -225,7 +226,7 @@ export default function APIPageClient({ machineId }) {
     } finally {
       setTunnelChecking(false);
     }
-  };
+  }
 
   const handleTunnelDashboardAccess = async (value) => {
     try {
@@ -253,7 +254,7 @@ export default function APIPageClient({ machineId }) {
     }
   };
 
-  const fetchData = async () => {
+  async function fetchData() {
     try {
       const fetchKeys = async () => {
         const res = await fetch("/api/keys");
@@ -285,7 +286,7 @@ export default function APIPageClient({ machineId }) {
     } finally {
       setLoading(false);
     }
-  };
+  }
 
   // u2500u2500u2500 Cloudflare Tunnel handlers
   // Ping tunnel health until reachable. Race multiple URLs (shortlink + direct) — 1 OK is enough.
@@ -721,9 +722,8 @@ export default function APIPageClient({ machineId }) {
 
   // Hydration fix: Only access window on client side
   useEffect(() => {
-    if (typeof window !== "undefined") {
-      setBaseUrl(`${window.location.origin}/v1`);
-    }
+    const frame = requestAnimationFrame(() => setBaseUrl(window.location.origin + "/v1"));
+    return () => cancelAnimationFrame(frame);
   }, []);
 
   if (loading) {
@@ -1031,12 +1031,12 @@ export default function APIPageClient({ machineId }) {
             {keys.map((key) => (
               <div
                 key={key.id}
-                className={`group flex items-center justify-between py-3 border-b border-black/[0.03] dark:border-white/[0.03] last:border-b-0 ${key.isActive === false ? "opacity-60" : ""}`}
+                className={`group flex flex-col gap-3 py-3 sm:flex-row sm:items-center sm:justify-between border-b border-black/[0.03] dark:border-white/[0.03] last:border-b-0 ${key.isActive === false ? "opacity-60" : ""}`}
               >
                 <div className="flex-1 min-w-0">
                   <p className="text-sm font-medium">{key.name}</p>
-                  <div className="flex items-center gap-2 mt-1">
-                    <code className="text-xs text-text-muted font-mono">
+                  <div className="flex flex-wrap items-center gap-2 mt-1">
+                    <code className="max-w-full break-all text-xs text-text-muted font-mono">
                       {key.key ? (visibleKeys.has(key.id) ? key.key : maskKey(key.key))
                         : (key.maskedKey || "Key stored as secure hash")}
                     </code>
@@ -1068,7 +1068,7 @@ export default function APIPageClient({ machineId }) {
                     <p className="text-xs text-orange-500 mt-1">Paused</p>
                   )}
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex shrink-0 items-center justify-end gap-3 sm:gap-2">
                   <button type="button" onClick={() => handleRotateKey(key)}
                     className="rounded px-2 py-1 text-xs text-primary hover:bg-black/5 dark:hover:bg-white/5"
                     title="Rotate this key; old credential will be revoked">Rotate</button>

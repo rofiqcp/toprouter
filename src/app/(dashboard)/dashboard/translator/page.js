@@ -1,11 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useRef, useEffect } from "react";
 import { Card, Button } from "@/shared/components";
 import { useCopyToClipboard } from "@/shared/hooks/useCopyToClipboard";
-import dynamic from "next/dynamic";
-
-const Editor = dynamic(() => import("@monaco-editor/react"), { ssr: false });
 
 // 7 steps matching requestLogger files exactly
 const STEPS = [
@@ -18,21 +15,14 @@ const STEPS = [
   { id: 7, label: "Client Response",        file: "7_res_client.txt",   lang: "text", desc: "Final response to client" },
 ];
 
-const EDITOR_OPTIONS = {
-  minimap: { enabled: false },
-  fontSize: 12,
-  lineNumbers: "on",
-  scrollBeyondLastLine: false,
-  wordWrap: "on",
-  automaticLayout: true,
-};
-
 export default function TranslatorPage() {
   const [contents, setContents] = useState({});
   const [expanded, setExpanded] = useState({ 1: true });
   const [loading, setLoading] = useState({});
   // Detected from step 1: { provider, model, sourceFormat, targetFormat }
   const [meta, setMeta] = useState(null);
+  const detectMetaTimer = useRef(null);
+  useEffect(() => () => clearTimeout(detectMetaTimer.current), []);
 
   const setLoad = (key, val) => setLoading(prev => ({ ...prev, [key]: val }));
   const setContent = (id, val) => setContents(prev => ({ ...prev, [id]: val }));
@@ -260,16 +250,20 @@ export default function TranslatorPage() {
               {isExpanded && (
                 <>
                   <div className="border border-border rounded-lg overflow-hidden">
-                    <Editor
-                      height="400px"
-                      defaultLanguage={step.lang === "text" ? "plaintext" : "json"}
-                      value={content}
-                      onChange={(v) => {
-                        setContent(step.id, v || "");
-                        if (step.id === 1) detectMeta(v || "");
+                    <textarea
+                      aria-label={step.label + " editor"}
+                      spellCheck={false}
+                      value={content || ""}
+                      placeholder={step.lang === "json" ? "Paste or load JSON here..." : "Paste or load provider response here..."}
+                      onChange={(event) => {
+                        const value = event.target.value;
+                        setContent(step.id, value);
+                        if (step.id === 1) {
+                          clearTimeout(detectMetaTimer.current);
+                          detectMetaTimer.current = setTimeout(() => detectMeta(value), 500);
+                        }
                       }}
-                      theme="vs-dark"
-                      options={EDITOR_OPTIONS}
+                      className="block h-[400px] w-full resize-y bg-[#1e1e1e] p-4 font-mono text-xs leading-5 text-[#e5e7eb] outline-none focus:ring-2 focus:ring-primary/50"
                     />
                   </div>
                   <div className="flex gap-2 flex-wrap">

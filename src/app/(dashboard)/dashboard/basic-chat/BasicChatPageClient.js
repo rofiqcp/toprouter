@@ -168,6 +168,8 @@ function dedupeModels(models) {
 
 export default function BasicChatPageClient() {
   const [providerGroups, setProviderGroups] = useState([]);
+  const [modelFetching, setModelFetching] = useState({});
+  const modelFetchBusy = useRef(new Set());
   const [loadingData, setLoadingData] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [sessions, setSessions] = useState(() => {
@@ -207,7 +209,8 @@ export default function BasicChatPageClient() {
   const historyMenuRef = useRef(null);
 
   useEffect(() => {
-    setIsHydrated(true);
+    const animation = requestAnimationFrame(() => setIsHydrated(true));
+    return () => cancelAnimationFrame(animation);
   }, []);
 
   useEffect(() => {
@@ -218,19 +221,23 @@ export default function BasicChatPageClient() {
       setLoadError("");
 
       try {
-        const providersRes = await fetch("/api/providers", { cache: "no-store" });
-        const providersData = await providersRes.json().catch(() => ({}));
-        const connections = Array.isArray(providersData.connections)
-          ? providersData.connections.filter((connection) => connection?.isActive !== false)
-          : [];
-
-        if (connections.length === 0) {
-          if (!cancelled) {
-            setProviderGroups([]);
-            setLoadError("No providers connected yet.");
+        // A cold provider list can be empty even if the local model catalog is
+        // healthy. Never return early; continue to the local model fallback.
+        let connections = [];
+        const providerAbort = new AbortController();
+        const providerTimeout = setTimeout(() => providerAbort.abort(), 4000);
+        try {
+          const providersRes = await fetch("/api/providers", {
+            cache: "no-store", signal: providerAbort.signal,
+          });
+          if (providersRes.ok) {
+            const providersData = await providersRes.json().catch(() => ({}));
+            connections = Array.isArray(providersData.connections)
+              ? providersData.connections.filter((connection) => connection?.isActive !== false)
+              : [];
           }
-          return;
-        }
+        } catch { /* local /v1/models remains the fallback */ }
+        finally { clearTimeout(providerTimeout); }
 
         const providerMap = new Map();
 
@@ -264,42 +271,62 @@ export default function BasicChatPageClient() {
           group.models.push(...staticModels);
         }
 
-        const liveResults = await Promise.all(
-          connections.map(async (connection) => {
-            try {
-              const response = await fetch(`/api/providers/${connection.id}/models`, { cache: "no-store" });
-              const data = await response.json().catch(() => ({}));
-              if (!response.ok) return { connection, models: [] };
-              const models = parseProviderModelsPayload(data)
-                .map((model) => normalizeLiveModel(model, connection))
-                .filter(Boolean);
-              return { connection, models };
-            } catch {
-              return { connection, models: [] };
-            }
-          })
-        );
-
-        for (const result of liveResults) {
-          const providerId = result.connection.provider || result.connection.id;
-          const group = providerMap.get(providerId);
-          if (!group) continue;
-          group.models.push(...result.models);
-        }
-
+        // Static catalog must render immediately; never make chat startup wait
+        // for dozens of upstream /models calls. Live discovery is opt-in per
+        // provider from the model picker, one connection at a time.
         const normalized = Array.from(providerMap.values())
           .map((group) => ({
             ...group,
             models: dedupeModels(group.models).sort((a, b) => a.name.localeCompare(b.name)),
           }))
-          .filter((group) => group.models.length > 0)
           .sort((a, b) => a.providerName.localeCompare(b.providerName));
 
-        if (!cancelled) {
-          setProviderGroups(normalized);
-          if (normalized.length === 0) {
-            setLoadError("Providers connected but no models available.");
+        if (!cancelled) setProviderGroups(normalized);
+
+        // One cheap local catalog call replaces N concurrent upstream /models
+        // requests. Keep bounded choices by owner for a responsive model picker
+        // even when the gateway exposes thousands of custom models.
+        try {
+          const controller = new AbortController();
+          const timeout = setTimeout(() => controller.abort(), 4500);
+          let catalog;
+          try {
+            const reply = await fetch("/v1/models", { cache: "no-store", signal: controller.signal });
+            if (reply.ok) catalog = await reply.json();
+          } finally { clearTimeout(timeout); }
+          if (catalog?.data && Array.isArray(catalog.data) && !cancelled) {
+            const providers = new Map(normalized.map(group => [group.providerId, { ...group, models: [...group.models] }]));
+            const counts = new Map();
+            for (const entry of catalog.data) {
+              const rawId = typeof entry?.id === "string" ? entry.id : "";
+              if (!rawId || rawId.length > 200) continue;
+              const kind = entry.kind;
+              if (kind && !["llm", "chat", "text"].includes(kind)) continue;
+              const owner = String(entry.owned_by || "gateway").slice(0, 64);
+              const cap = owner === "custom" ? 50 : 35;
+              const count = counts.get(owner) || 0;
+              if (count >= cap) continue;
+              counts.set(owner, count + 1);
+              const id = "catalog:" + owner;
+              if (!providers.has(id)) providers.set(id, {
+                providerId: id, providerName: "Gateway · " + humanize(owner),
+                providerType: "gateway", connections: [], models: [],
+              });
+              providers.get(id).models.push({
+                id: rawId, requestModel: rawId, name: rawId,
+                providerId: id, providerName: providers.get(id).providerName, source: "gateway",
+              });
+            }
+            const groups = [...providers.values()]
+              .map(group => ({...group, models:dedupeModels(group.models)}))
+              .filter(group => group.models.length > 0)
+              .sort((a,b)=>a.providerName.localeCompare(b.providerName));
+            setProviderGroups(groups);
+            if (!groups.length) setLoadError("No chat models available in the current gateway.");
           }
+        } catch {
+          // Local gateway catalog may be offline; already captured static
+          // models remain selectable without blocking the UI.
         }
       } catch (error) {
         if (!cancelled) {
@@ -316,6 +343,40 @@ export default function BasicChatPageClient() {
       cancelled = true;
     };
   }, []);
+
+  const fetchLiveModels = async (providerId) => {
+    if (!providerId || modelFetchBusy.current.has(providerId)) return;
+    const group = providerGroups.find(item => item.providerId === providerId);
+    const connection = group?.connections?.[0];
+    if (!connection) return;
+    modelFetchBusy.current.add(providerId);
+    setModelFetching(prev => ({ ...prev, [providerId]: "loading" }));
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 8000);
+      let response, data;
+      try {
+        response = await fetch("/api/providers/" + encodeURIComponent(connection.id) + "/models", {
+          signal: controller.signal, cache: "no-store",
+        });
+        data = await response.json().catch(() => ({}));
+      } finally { clearTimeout(timer); }
+      if (!response.ok) throw new Error("Live provider models unavailable (HTTP " + response.status + ")");
+      const live = parseProviderModelsPayload(data)
+        .map(model => normalizeLiveModel(model, connection)).filter(Boolean);
+      setProviderGroups(previous => previous.map(item => item.providerId !== providerId ? item : ({
+        ...item,
+        models: dedupeModels([...item.models, ...live]).sort((a,b)=>a.name.localeCompare(b.name)),
+      })));
+      setModelFetching(prev => ({ ...prev, [providerId]: "ready" }));
+    } catch {
+      // The static provider catalog remains available, even if the upstream
+      // is offline or refuses /models. Don't leak account details into logs.
+      setModelFetching(prev => ({ ...prev, [providerId]: "unavailable" }));
+    } finally {
+      modelFetchBusy.current.delete(providerId);
+    }
+  };
 
   useEffect(() => {
     const handleClickOutside = (event) => {
@@ -377,9 +438,10 @@ export default function BasicChatPageClient() {
 
   useEffect(() => {
     if (!isHydrated || loadingData || initializedRef.current) return;
-    if (providerGroups.length === 0) return;
+    const ready = providerGroups.filter(group => group.models.length > 0);
+    if (!ready.length) return;
 
-    const savedProvider = providerGroups.find((group) => group.providerId === activeProviderId) || providerGroups[0];
+    const savedProvider = ready.find((group) => group.providerId === activeProviderId) || ready[0];
     const savedModel = activeModelId && modelIndex.has(activeModelId)
       ? modelIndex.get(activeModelId)
       : savedProvider.models[0];
@@ -390,9 +452,11 @@ export default function BasicChatPageClient() {
         ? modelIndex.get(session.modelId)
         : savedModel;
       initializedRef.current = true;
-      setActiveSessionId(session.id);
-      setActiveProviderId(sessionModel?.providerId || savedProvider.providerId);
-      setActiveModelId(sessionModel?.id || savedModel.id);
+      queueMicrotask(() => {
+        setActiveSessionId(session.id);
+        setActiveProviderId(sessionModel?.providerId || savedProvider.providerId);
+        setActiveModelId(sessionModel?.id || savedModel.id);
+      });
       return;
     }
 
@@ -409,10 +473,12 @@ export default function BasicChatPageClient() {
     };
 
     initializedRef.current = true;
-    setSessions([session]);
-    setActiveSessionId(session.id);
-    setActiveProviderId(savedProvider.providerId);
-    setActiveModelId(savedModel.id);
+    queueMicrotask(() => {
+      setSessions([session]);
+      setActiveSessionId(session.id);
+      setActiveProviderId(savedProvider.providerId);
+      setActiveModelId(savedModel.id);
+    });
   }, [isHydrated, loadingData, providerGroups, modelIndex, sessions, activeSessionId, activeProviderId, activeModelId]);
 
   const updateSession = (sessionId, updater) => {
@@ -768,8 +834,19 @@ export default function BasicChatPageClient() {
                     <div key={group.providerId} className="mb-2 rounded-[16px] border border-white/10 bg-black/20 p-2">
                       <div className="flex items-center justify-between px-2 py-2">
                         <p className="text-sm font-semibold text-white">{group.providerName}</p>
-                        <Badge size="sm" variant="default">{group.models.length}</Badge>
+                        <div className="flex items-center gap-2">
+                          <Badge size="sm" variant="default">{group.models.length}</Badge>
+                          <button type="button" onClick={() => fetchLiveModels(group.providerId)}
+                            disabled={modelFetching[group.providerId] === "loading"}
+                            className="rounded-md border border-white/15 px-2 py-1 text-[11px] text-blue-300 disabled:opacity-40"
+                            title="Fetch live models for this provider only">
+                            {modelFetching[group.providerId] === "loading" ? "Loading..." : "Refresh"}
+                          </button>
+                        </div>
                       </div>
+                      {modelFetching[group.providerId] === "unavailable" && (
+                        <p className="px-2 pb-2 text-xs text-amber-300">Live list unavailable. Static models, if any, remain usable.</p>
+                      )}
                       <div className="grid gap-2 sm:grid-cols-2">
                         {group.models.map((model) => {
                           const isActive = model.id === activeModelId;

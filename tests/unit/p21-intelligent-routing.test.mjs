@@ -108,3 +108,16 @@ test("active routing can select the faster healthy account; preferred remains pi
   else process.env.TOPROUTER_SMART_ROUTING_MODE=old;
  }
 });
+
+test("active mode never promotes an unmeasured account above proven provider",()=>{
+ resetRoutingStateForTests();
+ const previous=process.env.TOPROUTER_SMART_ROUTING_MODE;
+ process.env.TOPROUTER_SMART_ROUTING_MODE="active";
+ try {
+  const current=Date.now();
+  for(let i=0;i<6;i++) recordOutcome({provider:"p",model:"m",connectionId:"proven",status:200,latencyMs:500,ttftMs:70,timestamp:current+i});
+  const candidates=[{id:"fresh",priority:1},{id:"proven",priority:70}];
+  const result=chooseRoutingAccount({provider:"p",model:"m",connections:candidates,legacy:candidates[1],timestamp:current+7});
+  assert.equal(result.selected.id,"proven");
+ } finally {if(previous===undefined) delete process.env.TOPROUTER_SMART_ROUTING_MODE;else process.env.TOPROUTER_SMART_ROUTING_MODE=previous;}
+});

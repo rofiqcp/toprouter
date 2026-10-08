@@ -134,7 +134,9 @@ export function chooseRoutingAccount({provider,model,connections,legacy,preferre
   if (preferred) return { selected:legacy, ...ranked, mode, decision:"preferred" };
   if (mode!=="active") return { selected:legacy, ...ranked, mode, decision:"shadow" };
   if (!ranked.mature) return { selected:legacy, ...ranked, mode, decision:"insufficient-samples" };
-  const first=ranked.ranking.find(x=>x.metrics.eligible);
+  // Do not route real users to an unmeasured account simply because its missing
+  // latency was treated as a perfect score. Each active candidate needs evidence.
+  const first=ranked.ranking.find(x=>x.metrics.eligible && x.metrics.sampleCount>=MIN_SAMPLES);
   if (!first) return { selected:legacy, ...ranked, mode, decision:"all-circuits-open" };
   if (first.metrics.circuit==="half-open" && !beginProbe(first.metrics.key,timestamp))
     return { selected:legacy, ...ranked, mode, decision:"probe-busy" };

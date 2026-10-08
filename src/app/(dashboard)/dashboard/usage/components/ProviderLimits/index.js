@@ -46,6 +46,12 @@ import { useCopyToClipboard } from "@/shared/hooks/useCopyToClipboard";
 // Maps the stored providerSpecificData.authMethod to a human label for Kiro.
 // Values come from the Kiro connect flows: builder-id/idc (device code),
 // google/github (social), imported (refresh-token paste), api_key (headless).
+async function fetchInBatches(items, task, maxConcurrent = 4) {
+  let index = 0;
+  await Promise.all(Array.from({ length: Math.min(items.length, maxConcurrent) }, async () => {
+    while (index < items.length) await task(items[index++]);
+  }));
+}
 const KIRO_METHOD_LABELS = {
   "builder-id": "AWS Builder ID",
   idc: "IAM Identity Center",
@@ -176,6 +182,11 @@ export default function ProviderLimits() {
   const intervalRef = useRef(null);
   const countdownRef = useRef(null);
   const tickCountRef = useRef(0);
+  const quotaControllersRef = useRef(new Map());
+  useEffect(() => () => {
+    for (const controller of quotaControllersRef.current.values()) controller.abort();
+    quotaControllersRef.current.clear();
+  }, []);
 
   const fetchConnections = useCallback(
     async (targetPage = page) => {
@@ -216,20 +227,20 @@ export default function ProviderLimits() {
         return [];
       }
     },
-    [accountFilter, expiringFirst, page, pageSize, providerFilter],
+    [accountFilter, page, pageSize, providerFilter],
   );
 
   // Fetch quota for a specific connection
   const fetchQuota = useCallback(async (connectionId, provider, { force = false } = {}) => {
+    quotaControllersRef.current.get(connectionId)?.abort();
+    const controller = new AbortController();
+    quotaControllersRef.current.set(connectionId, controller);
     setLoading((prev) => ({ ...prev, [connectionId]: true }));
     setErrors((prev) => ({ ...prev, [connectionId]: null }));
 
     try {
-      console.log(
-        `[ProviderLimits] Fetching quota for ${provider} (${connectionId})`,
-      );
       const url = `/api/usage/${connectionId}${force ? "?force=1" : ""}`;
-      const response = await fetch(url);
+      const response = await fetch(url, { signal: controller.signal });
 
       if (!response.ok) {
         const errorData = await response.json().catch(() => ({}));
@@ -266,7 +277,7 @@ export default function ProviderLimits() {
       }
 
       const data = await response.json();
-      console.log(`[ProviderLimits] Got quota for ${provider}:`, data);
+      if (controller.signal.aborted) return;
 
       // Parse quota data using provider-specific parser
       const parsedQuotas = parseQuotaData(provider, data);
@@ -284,16 +295,18 @@ export default function ProviderLimits() {
       }));
       setQuotaCache(connectionId, quotaEntry);
     } catch (error) {
-      console.error(
-        `[ProviderLimits] Error fetching quota for ${provider} (${connectionId}):`,
-        error,
-      );
+      if (controller.signal.aborted || error?.name === "AbortError") return;
+      console.warn("[ProviderLimits] Quota temporarily unavailable for", provider);
       setErrors((prev) => ({
         ...prev,
         [connectionId]: error.message || "Failed to fetch quota",
       }));
     } finally {
-      setLoading((prev) => ({ ...prev, [connectionId]: false }));
+      if (quotaControllersRef.current.get(connectionId) === controller) {
+        quotaControllersRef.current.delete(connectionId);
+        if (!controller.signal.aborted)
+          setLoading((prev) => ({ ...prev, [connectionId]: false }));
+      }
     }
   }, []);
 
@@ -490,11 +503,8 @@ export default function ProviderLimits() {
         filterQuotaStateByConnections(prev, visibleConnections),
       );
 
-      await Promise.all(
-        visibleConnections
-          .filter(shouldFetch)
-          .map((conn) => fetchQuota(conn.id, conn.provider)),
-      );
+      await fetchInBatches(visibleConnections.filter(shouldFetch),
+        conn => fetchQuota(conn.id, conn.provider));
 
       setLastUpdated(new Date());
     } catch (error) {
@@ -519,9 +529,8 @@ export default function ProviderLimits() {
         filterQuotaStateByConnections(prev, visibleConnections),
       );
 
-      await Promise.all(
-        visibleConnections.map((conn) => fetchQuota(conn.id, conn.provider)),
-      );
+      await fetchInBatches(visibleConnections,
+        conn => fetchQuota(conn.id, conn.provider));
       setLastUpdated(new Date());
     };
 

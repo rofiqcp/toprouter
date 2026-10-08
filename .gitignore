@@ -132,3 +132,12 @@ database.json.*
 /.next-p2-prod/
 /.p2-backups/
 /.next-p21-prod/
+
+/.qa-p21/
+/.next-p21-qa-prod/
+
+/.next-p21-qa-final/
+
+/.next-p21-qa-v2/
+
+/.next-p21-qa-v3/
