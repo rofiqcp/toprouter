@@ -61,6 +61,11 @@ export {
   getDisabledModels, getDisabledByProvider, disableModels, enableModels,
 } from "./repos/disabledModelsRepo.js";
 
+// Persisted provider/model detection results
+export {
+  getModelTestState, getAllModelTestStates, setModelTestState, deleteModelTestState,
+} from "./repos/modelTestStateRepo.js";
+
 // Usage
 export {
   statsEmitter, trackPendingRequest, getActiveRequests,
@@ -89,12 +94,14 @@ export async function exportDb() {
     customModels: [],
     mitmAlias: {},
     pricing: {},
+    modelTestStates: {},
   };
 
   for (const r of await db.all(`SELECT key, value FROM kv WHERE scope = 'modelAliases'`)) out.modelAliases[r.key] = parseJson(r.value);
   for (const r of await db.all(`SELECT key, value FROM kv WHERE scope = 'customModels'`)) out.customModels.push(parseJson(r.value));
   for (const r of await db.all(`SELECT key, value FROM kv WHERE scope = 'mitmAlias'`)) out.mitmAlias[r.key] = parseJson(r.value);
   for (const r of await db.all(`SELECT key, value FROM kv WHERE scope = 'pricing'`)) out.pricing[r.key] = parseJson(r.value);
+  for (const r of await db.all(`SELECT key, value FROM kv WHERE scope = 'modelTestState'`)) out.modelTestStates[r.key] = parseJson(r.value);
 
   return out;
 }
@@ -113,7 +120,7 @@ export async function importDb(payload) {
     await tx.run(`DELETE FROM proxyPools`);
     await tx.run(`DELETE FROM apiKeys`);
     await tx.run(`DELETE FROM combos`);
-    await tx.run(`DELETE FROM kv WHERE scope IN ('modelAliases', 'customModels', 'mitmAlias', 'pricing')`);
+    await tx.run(`DELETE FROM kv WHERE scope IN ('modelAliases', 'customModels', 'mitmAlias', 'pricing', 'modelTestState')`);
 
     // Settings
     if (payload.settings) {
@@ -166,6 +173,12 @@ export async function importDb(payload) {
     }
     for (const [provider, models] of Object.entries(payload.pricing || {})) {
       await tx.run(`INSERT OR REPLACE INTO kv(scope, key, value) VALUES('pricing', ?, ?)`, [provider, stringifyJson(models || {})]);
+    }
+    for (const [providerAlias, state] of Object.entries(payload.modelTestStates || {})) {
+      await tx.run(
+        `INSERT OR REPLACE INTO kv(scope, key, value) VALUES('modelTestState', ?, ?)`,
+        [providerAlias, stringifyJson(state || { order: [], results: {} })],
+      );
     }
   });
 

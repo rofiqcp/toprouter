@@ -10,6 +10,13 @@ const CONFIG_CACHE_TTL_MS = 5000;
 let cachedConfig = null;
 let cachedConfigTs = 0;
 
+function envNumber(name, fallback) {
+  const raw = process.env[name];
+  if (raw === undefined || raw === "") return fallback;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
 async function getObservabilityConfig() {
   if (cachedConfig && (Date.now() - cachedConfigTs) < CONFIG_CACHE_TTL_MS) return cachedConfig;
   try {
@@ -20,10 +27,12 @@ async function getObservabilityConfig() {
       const enabled = envRequestLogs.toLowerCase() === "true";
       cachedConfig = {
         enabled,
-        maxRecords: settings.observabilityMaxRecords || parseInt(process.env.OBSERVABILITY_MAX_RECORDS || String(DEFAULT_MAX_RECORDS), 10),
-        batchSize: settings.observabilityBatchSize || parseInt(process.env.OBSERVABILITY_BATCH_SIZE || String(DEFAULT_BATCH_SIZE), 10),
-        flushIntervalMs: settings.observabilityFlushIntervalMs || parseInt(process.env.OBSERVABILITY_FLUSH_INTERVAL_MS || String(DEFAULT_FLUSH_INTERVAL_MS), 10),
-        maxJsonSize: (settings.observabilityMaxJsonSize || parseInt(process.env.OBSERVABILITY_MAX_JSON_SIZE || "5", 10)) * 1024,
+        // Explicit deployment env wins over UI/default settings. This keeps
+        // production observability deterministic after PM2/server restarts.
+        maxRecords: envNumber("OBSERVABILITY_MAX_RECORDS", settings.observabilityMaxRecords || DEFAULT_MAX_RECORDS),
+        batchSize: envNumber("OBSERVABILITY_BATCH_SIZE", settings.observabilityBatchSize || DEFAULT_BATCH_SIZE),
+        flushIntervalMs: envNumber("OBSERVABILITY_FLUSH_INTERVAL_MS", settings.observabilityFlushIntervalMs || DEFAULT_FLUSH_INTERVAL_MS),
+        maxJsonSize: envNumber("OBSERVABILITY_MAX_JSON_SIZE", settings.observabilityMaxJsonSize || 5) * 1024,
       };
       cachedConfigTs = Date.now();
       return cachedConfig;
@@ -36,10 +45,10 @@ async function getObservabilityConfig() {
 
     cachedConfig = {
       enabled,
-      maxRecords: settings.observabilityMaxRecords || parseInt(process.env.OBSERVABILITY_MAX_RECORDS || String(DEFAULT_MAX_RECORDS), 10),
-      batchSize: settings.observabilityBatchSize || parseInt(process.env.OBSERVABILITY_BATCH_SIZE || String(DEFAULT_BATCH_SIZE), 10),
-      flushIntervalMs: settings.observabilityFlushIntervalMs || parseInt(process.env.OBSERVABILITY_FLUSH_INTERVAL_MS || String(DEFAULT_FLUSH_INTERVAL_MS), 10),
-      maxJsonSize: (settings.observabilityMaxJsonSize || parseInt(process.env.OBSERVABILITY_MAX_JSON_SIZE || "50", 10)) * 1024,
+      maxRecords: envNumber("OBSERVABILITY_MAX_RECORDS", settings.observabilityMaxRecords || DEFAULT_MAX_RECORDS),
+      batchSize: envNumber("OBSERVABILITY_BATCH_SIZE", settings.observabilityBatchSize || DEFAULT_BATCH_SIZE),
+      flushIntervalMs: envNumber("OBSERVABILITY_FLUSH_INTERVAL_MS", settings.observabilityFlushIntervalMs || DEFAULT_FLUSH_INTERVAL_MS),
+      maxJsonSize: envNumber("OBSERVABILITY_MAX_JSON_SIZE", settings.observabilityMaxJsonSize || 50) * 1024,
     };
   } catch {
     cachedConfig = {
@@ -181,7 +190,7 @@ export async function getRequestDetails(filter = {}) {
   const offset = (page - 1) * pageSize;
 
   const rows = await db.all(
-    `SELECT data FROM requestDetails ${where} ORDER BY timestamp DESC LIMIT ? OFFSET ?`,
+    `SELECT data FROM requestDetails ${where} ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?`,
     [...params, pageSize, offset]
   );
   const details = rows.map((r) => parseJson(r.data, {}));

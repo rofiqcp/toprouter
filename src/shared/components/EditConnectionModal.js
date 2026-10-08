@@ -22,6 +22,7 @@ export default function EditConnectionModal({ isOpen, connection, proxyPools, on
     organization: "",
   });
   const [cloudflareData, setCloudflareData] = useState({ accountId: "" });
+  const [ibmData, setIbmData] = useState({ projectId: "" });
   const [region, setRegion] = useState("");
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState(null);
@@ -48,6 +49,9 @@ export default function EditConnectionModal({ isOpen, connection, proxyPools, on
       if (connection.provider === "cloudflare-ai" && connection.providerSpecificData) {
         setCloudflareData({ accountId: connection.providerSpecificData.accountId || "" });
       }
+      if (connection.provider === "ibm-watsonx" && connection.providerSpecificData) {
+        setIbmData({ projectId: connection.providerSpecificData.projectId || "" });
+      }
       // Load region for providers that support it (e.g. xiaomi-tokenplan)
       const providerCfg = AI_PROVIDERS?.[connection.provider];
       if (providerCfg?.regions) {
@@ -62,6 +66,7 @@ export default function EditConnectionModal({ isOpen, connection, proxyPools, on
   const isOAuth = connection?.authType === "oauth";
   const isAzure = connection?.provider === "azure";
   const isCloudflareAi = connection?.provider === "cloudflare-ai";
+  const isIbmWatsonx = connection?.provider === "ibm-watsonx";
   const isCompatible = connection
     ? (isOpenAICompatibleProvider(connection.provider) || isAnthropicCompatibleProvider(connection.provider))
     : false;
@@ -69,8 +74,12 @@ export default function EditConnectionModal({ isOpen, connection, proxyPools, on
 
   // Build providerSpecificData for region-aware providers
   const buildRegionSpecificData = () => {
-    if (providerRegions && region) return { ...((connection?.providerSpecificData) || {}), region };
-    return undefined;
+    if (!providerRegions && !isIbmWatsonx) return undefined;
+    return {
+      ...((connection?.providerSpecificData) || {}),
+      ...(providerRegions && region ? { region } : {}),
+      ...(isIbmWatsonx ? { projectId: ibmData.projectId.trim() } : {}),
+    };
   };
 
   const handleTest = async () => {
@@ -264,6 +273,18 @@ export default function EditConnectionModal({ isOpen, connection, proxyPools, on
           </div>
         )}
 
+        {isIbmWatsonx && (
+          <div className="bg-sidebar/50 p-4 rounded-lg border border-accent/20">
+            <h3 className="font-semibold mb-3 text-sm">IBM watsonx.ai Configuration</h3>
+            <Input
+              label="Project ID"
+              value={ibmData.projectId}
+              onChange={(e) => setIbmData({ ...ibmData, projectId: e.target.value })}
+              placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+            />
+          </div>
+        )}
+
         {providerRegions && (
           <Select
             label="Region"
@@ -287,7 +308,7 @@ export default function EditConnectionModal({ isOpen, connection, proxyPools, on
         )}
 
         <div className="flex gap-2">
-          <Button onClick={handleSubmit} fullWidth disabled={saving}>{saving ? "Saving..." : "Save"}</Button>
+          <Button onClick={handleSubmit} fullWidth disabled={saving || (isIbmWatsonx && !ibmData.projectId.trim())}>{saving ? "Saving..." : "Save"}</Button>
           <Button onClick={onClose} variant="ghost" fullWidth>Cancel</Button>
         </div>
       </div>

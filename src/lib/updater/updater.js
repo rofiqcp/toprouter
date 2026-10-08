@@ -1,6 +1,6 @@
-// Standalone detached updater process.
-// Spawns `npm i -g <pkg>@latest`, exposes progress via tiny HTTP server.
-// Survives after parent Next server exits (detached + unref by spawner).
+// Standalone detached TopRouter source updater.
+// Pulls the TopRouter fork, installs dependencies, builds, then restarts PM2.
+// Exposes progress via a tiny HTTP server while the current app keeps serving.
 
 const { spawn } = require("child_process");
 const http = require("http");
@@ -9,7 +9,8 @@ const path = require("path");
 const fs = require("fs");
 const os = require("os");
 
-const packageName = process.env.UPDATER_PKG_NAME || "9router";
+const productName = "TopRouter";
+const sourceDir = process.env.TOPROUTER_SOURCE_DIR || process.cwd();
 const port = parseInt(process.env.UPDATER_PORT || "20129", 10);
 const tailLines = parseInt(process.env.UPDATER_TAIL_LINES || "8", 10);
 const maxRetries = parseInt(process.env.UPDATER_RETRIES || "3", 10);

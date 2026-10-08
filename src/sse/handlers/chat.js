@@ -24,6 +24,7 @@ import * as log from "../utils/logger.js";
 import { updateProviderCredentials, checkAndRefreshToken } from "../services/tokenRefresh.js";
 import { getProjectIdForConnection } from "open-sse/services/projectId.js";
 import { stripModelContextMarker } from "open-sse/utils/modelMarkers.js";
+import { saveRequestDetail } from "@/lib/usageDb.js";
 
 /**
  * Handle chat completion request
@@ -160,10 +161,26 @@ export async function handleChat(request, clientRawRequest = null) {
   return handleSingleModelChat(body, modelStr, clientRawRequest, request, apiKey);
 }
 
+function saveEarlyChatFailure({ provider = "unknown", model, body, status, error, startedAt }) {
+  saveRequestDetail({
+    provider,
+    model: model || body?.model || "unknown",
+    timestamp: new Date().toISOString(),
+    latency: { ttft: 0, total: Math.max(0, Date.now() - startedAt) },
+    tokens: { prompt_tokens: 0, completion_tokens: 0 },
+    request: body || {},
+    providerRequest: null,
+    providerResponse: null,
+    response: { error, status, thinking: null },
+    status: "error",
+  }).catch(() => {});
+}
+
 /**
  * Handle single model chat request
  */
 async function handleSingleModelChat(body, modelStr, clientRawRequest = null, request = null, apiKey = null) {
+  const requestStartedAt = Date.now();
   const modelInfo = await getModelInfo(modelStr);
 
   // If provider is null, this might be a combo name - check and handle
@@ -215,6 +232,13 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       });
     }
     log.warn("CHAT", "Invalid model format", { model: modelStr });
+    saveEarlyChatFailure({
+      model: modelStr,
+      body,
+      status: HTTP_STATUS.BAD_REQUEST,
+      error: "Invalid model format",
+      startedAt: requestStartedAt,
+    });
     return errorResponse(HTTP_STATUS.BAD_REQUEST, "Invalid model format");
   }
 
@@ -239,13 +263,37 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
         const errorMsg = lastError || credentials.lastError || "Unavailable";
         const status = HTTP_STATUS.SERVICE_UNAVAILABLE;
         log.warn("CHAT", `[${provider}/${model}] ${errorMsg} (${credentials.retryAfterHuman})`);
+        saveEarlyChatFailure({
+          provider,
+          model,
+          body,
+          status,
+          error: `[${provider}/${model}] ${errorMsg}`,
+          startedAt: requestStartedAt,
+        });
         return unavailableResponse(status, `[${provider}/${model}] ${errorMsg}`, credentials.retryAfter, credentials.retryAfterHuman);
       }
       if (excludeConnectionIds.size === 0) {
         log.warn("AUTH", `No active credentials for provider: ${provider}`);
+        saveEarlyChatFailure({
+          provider,
+          model,
+          body,
+          status: HTTP_STATUS.NOT_FOUND,
+          error: `No active credentials for provider: ${provider}`,
+          startedAt: requestStartedAt,
+        });
         return errorResponse(HTTP_STATUS.NOT_FOUND, `No active credentials for provider: ${provider}`);
       }
       log.warn("CHAT", "No more accounts available", { provider });
+      saveEarlyChatFailure({
+        provider,
+        model,
+        body,
+        status: lastStatus || HTTP_STATUS.SERVICE_UNAVAILABLE,
+        error: lastError || "All accounts unavailable",
+        startedAt: requestStartedAt,
+      });
       return errorResponse(lastStatus || HTTP_STATUS.SERVICE_UNAVAILABLE, lastError || "All accounts unavailable");
     }
 

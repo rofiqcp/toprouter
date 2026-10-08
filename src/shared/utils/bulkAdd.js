@@ -39,6 +39,18 @@ function parseLine(line, opts = {}) {
     };
   }
 
+  if (isIbmWatsonx && parts.length >= 3) {
+    // name|apiKey|projectId  (region uses the selected/default region)
+    const baseName = parts[0].trim();
+    const apiKey = parts.slice(1, -1).join("|").trim();
+    const projectId = parts[parts.length - 1].trim();
+    return {
+      baseName: baseName || "Key",
+      apiKey,
+      providerSpecificData: { projectId, region: defaultRegion },
+    };
+  }
+
   if (parts.length >= 2) {
     // name|apiKey  (apiKey may itself contain pipes)
     const baseName = parts[0].trim();
@@ -60,7 +72,7 @@ function parseLine(line, opts = {}) {
  * @returns {{name: string, apiKey: string, skipped: boolean, providerSpecificData?: object}[]}
  */
 export function planBulkAdd(lines, existingNames, opts = {}) {
-  const { isCloudflareAi = false } = opts;
+  const { isCloudflareAi = false, isIbmWatsonx = false, defaultRegion = "us-south" } = opts;
 
   const safeExisting = Array.isArray(existingNames) ? existingNames : [];
   const used = new Set(safeExisting.map((n) => (typeof n === "string" ? n.toLowerCase() : "")));
@@ -70,7 +82,7 @@ export function planBulkAdd(lines, existingNames, opts = {}) {
     const line = typeof raw === "string" ? raw.trim() : "";
     if (!line) continue;
 
-    const parsed = parseLine(line, { isCloudflareAi });
+    const parsed = parseLine(line, { isCloudflareAi, isIbmWatsonx, defaultRegion });
     if (!parsed || !parsed.apiKey) continue;
 
     const base = parsed.baseName;

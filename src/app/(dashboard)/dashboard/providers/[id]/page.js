@@ -14,6 +14,7 @@ import { useModelCaps } from "@/shared/hooks/useModelCaps";
 import { translate } from "@/i18n/runtime";
 import { fetchSuggestedModels } from "@/shared/utils/providerModelsFetcher";
 import { getProviderCustomModelRows } from "@/shared/utils/providerCustomModels";
+import { clearModelTestState, inferCatalogModelKind, loadModelTestState, normalizeModelTestResult, saveModelTestState, sortModelIdsByTestResult } from "@/shared/utils/modelTestResult";
 import ModelRow from "./ModelRow";
 import PassthroughModelsSection from "./PassthroughModelsSection";
 import CompatibleModelsSection from "./CompatibleModelsSection";
@@ -61,6 +62,12 @@ export default function ProviderDetailPage() {
   const [modelTestResults, setModelTestResults] = useState({});
   const [modelsTestError, setModelsTestError] = useState("");
   const [testingModelIds, setTestingModelIds] = useState(() => new Set());
+  const [importingAllModels, setImportingAllModels] = useState(false);
+  const [testingAllModels, setTestingAllModels] = useState(false);
+  const [modelBatchSummary, setModelBatchSummary] = useState(null);
+  const [modelSortOrder, setModelSortOrder] = useState([]);
+  const [modelTestHydratedProvider, setModelTestHydratedProvider] = useState(null);
+  const [testingAllProgress, setTestingAllProgress] = useState({ current: 0, total: 0 });
   const [showAddCustomModel, setShowAddCustomModel] = useState(false);
   const [selectedConnectionIds, setSelectedConnectionIds] = useState([]);
   const [bulkProxyPoolId, setBulkProxyPoolId] = useState("__none__");
@@ -83,8 +90,6 @@ export default function ProviderDetailPage() {
   const [oneByOneResults, setOneByOneResults] = useState({});
   const [oneByOneSummary, setOneByOneSummary] = useState(null);
   const stopOneByOneRef = useRef(false);
-  const [importingQoderModels, setImportingQoderModels] = useState(false);
-  const [importingClineModels, setImportingClineModels] = useState(false);
   const { copied, copy } = useCopyToClipboard();
 
   const AG_RISK_STORAGE_KEY = "ag_risk_confirmed";
@@ -204,6 +209,40 @@ export default function ProviderDetailPage() {
   const providerDisplayAlias = isCompatible
     ? (providerNode?.prefix || providerId)
     : providerAlias;
+
+  useEffect(() => {
+    let cancelled = false;
+    loadModelTestState(providerStorageAlias).then((persisted) => {
+      if (cancelled) return;
+      setModelSortOrder(persisted.order);
+      setModelTestResults(persisted.results);
+      if (persisted.summary?.type === "test" || persisted.summary?.type === "test-progress") {
+        setModelBatchSummary(persisted.summary);
+      }
+      if (persisted.loadError && Object.keys(persisted.results || {}).length === 0) {
+        setModelsTestError(
+          `Could not load saved model test results from database: ${persisted.loadError}`,
+        );
+      } else if (persisted.summary?.type === "test" && persisted.summary.failed > 0) {
+        setModelsTestError(
+          `${persisted.summary.failed} of ${persisted.summary.total} models failed the test.`,
+        );
+      } else if (persisted.summary?.type === "test-progress") {
+        setModelsTestError(
+          `Restored checkpoint after ${persisted.summary.completed}/${persisted.summary.total} model tests.`,
+        );
+      } else {
+        setModelsTestError("");
+      }
+      setTestingModelIds(new Set());
+      setTestingAllModels(false);
+      setTestingAllProgress({ current: 0, total: 0 });
+      setModelTestHydratedProvider(providerStorageAlias);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [providerStorageAlias]);
 
   const fetchDisabledModels = useCallback(async () => {
     try {
@@ -584,105 +623,39 @@ export default function ProviderDetailPage() {
     }
   };
 
-  // Fetch Qoder model list and automatically add to available models
-  const handleImportQoderModels = async () => {
-    if (importingQoderModels) return;
-    const activeConnection = connections.find((conn) => conn.isActive !== false);
-    if (!activeConnection) {
-      alert(translate("Please add an active Qoder connection first"));
-      return;
+  const handleImportCustomModelsBulk = async (incomingModels, providerAliasOverride = providerStorageAlias) => {
+    const seen = new Set();
+    const normalized = [];
+    for (const model of incomingModels || []) {
+      const rawId = typeof model === "string" ? model : (model?.id || model?.model || model?.name);
+      if (!rawId || seen.has(rawId)) continue;
+      const modelObject = typeof model === "string" ? { id: rawId } : { ...model, id: rawId };
+      const kind = inferCatalogModelKind(modelObject);
+      if (kind !== "llm") continue;
+      seen.add(rawId);
+      normalized.push({
+        id: rawId,
+        name: modelObject.display_name || modelObject.displayName || modelObject.name || rawId,
+        type: "llm",
+      });
+    }
+    if (normalized.length === 0) {
+      return { success: true, total: 0, added: 0, skipped: 0 };
     }
 
-    setImportingQoderModels(true);
-    try {
-      const res = await fetch(`/api/providers/${activeConnection.id}/models`);
-      const data = await res.json();
-      if (!res.ok) {
-        alert(data.error || translate("Failed to fetch models"));
-        return;
-      }
-      const models = data.models || [];
-      if (models.length === 0) {
-        alert(translate("No models returned"));
-        return;
-      }
+    const res = await fetch("/api/models/custom", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ providerAlias: providerAliasOverride, models: normalized }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Failed to import models");
 
-      let importedCount = 0;
-      for (const model of models) {
-        const modelId = model.id || model.name;
-        if (!modelId) continue;
-        
-        // Qoder model ID format may be "qoder/auto" or "auto", need to remove prefix
-        const cleanModelId = modelId.replace(/^qoder\//, "");
-        const alreadyExists = customModels.some(
-          (entry) => entry.providerAlias === providerStorageAlias && entry.id === cleanModelId && (entry.kind || entry.type || "llm") === "llm"
-        ) || Object.values(modelAliases).includes(`${providerStorageAlias}/${cleanModelId}`);
-        if (alreadyExists) {
-          continue;
-        }
-
-        await handleAddCustomModel(cleanModelId, "llm", providerStorageAlias);
-        importedCount += 1;
-      }
-      
-      if (importedCount === 0) {
-        alert(translate("All models already exist, no new models added"));
-      } else {
-        alert(translate("Successfully added") + ` ${importedCount} ` + translate("models"));
-      }
-    } catch (error) {
-      console.log("Error importing Qoder models:", error);
-      alert(translate("Error fetching models") + ": " + error.message);
-    } finally {
-      setImportingQoderModels(false);
+    await fetchCustomModels();
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("customModelChanged"));
     }
-  };
-  // Fetch the live Cline /models catalog and add every model not yet present.
-  // Cline and ClinePass share the same catalog endpoint (api.cline.bot/api/v1/models).
-  const handleImportClineModels = async () => {
-    if (importingClineModels) return;
-    const activeConnection = connections.find((conn) => conn.isActive !== false);
-    if (!activeConnection) {
-      alert(translate("Please add an active Cline connection first"));
-      return;
-    }
-    setImportingClineModels(true);
-    try {
-      const res = await fetch(`/api/providers/${activeConnection.id}/models`);
-      const data = await res.json();
-      if (!res.ok) {
-        alert(data.error || translate("Failed to fetch models"));
-        return;
-      }
-      const models = data.models || [];
-      if (models.length === 0) {
-        alert(translate("No models returned"));
-        return;
-      }
-      let importedCount = 0;
-      for (const model of models) {
-        const modelId = model.id || model.name;
-        if (!modelId) continue;
-        const alreadyExists = customModels.some(
-          (entry) => entry.providerAlias === providerStorageAlias && entry.id === modelId && (entry.kind || entry.type || "llm") === "llm"
-        ) || Object.values(modelAliases).includes(`${providerStorageAlias}/${modelId}`);
-        if (alreadyExists) {
-          continue;
-        }
-        await handleAddCustomModel(modelId, "llm", providerStorageAlias);
-        importedCount += 1;
-      }
-      if (importedCount === 0) {
-        alert(translate("All models already exist, no new models added"));
-      } else {
-        alert(translate("Successfully added") + ` ${importedCount} ` + translate("models"));
-      }
-    } catch (error) {
-      console.log("Error importing Cline models:", error);
-      alert(translate("Error fetching models") + ": " + error.message);
-    } finally {
-      setImportingClineModels(false);
-    }
+    return data;
   };
 
   const handleRunOneByOneTest = async () => {
@@ -1124,24 +1097,311 @@ export default function ProviderDetailPage() {
     </Modal>
   );
 
-  const handleTestModel = async (modelId) => {
-    if (testingModelIds.has(modelId)) return;
-    setTestingModelIds((prev) => new Set(prev).add(modelId));
+  const testOneAvailableModel = async (modelId) => {
+    const startedAt = performance.now();
     try {
       const res = await fetch("/api/models/test", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ model: `${providerStorageAlias}/${modelId}` }),
       });
-      const data = await res.json();
-      setModelTestResults((prev) => ({ ...prev, [modelId]: data.ok ? "ok" : "error" }));
-      setModelsTestError(data.ok ? "" : (data.error || "Model not reachable"));
-    } catch {
-      setModelTestResults((prev) => ({ ...prev, [modelId]: "error" }));
-      setModelsTestError("Network error");
-    } finally {
-      setTestingModelIds((prev) => { const n = new Set(prev); n.delete(modelId); return n; });
+      const data = await res.json().catch(() => ({}));
+      return normalizeModelTestResult(data, Math.round(performance.now() - startedAt));
+    } catch (error) {
+      return normalizeModelTestResult(
+        { ok: false, error: error.message || "Network error", accessed: false, replied: false },
+        Math.round(performance.now() - startedAt),
+      );
     }
+  };
+
+  const handleTestModel = async (modelId) => {
+    if (
+      modelTestHydratedProvider !== providerStorageAlias ||
+      testingModelIds.has(modelId) ||
+      testingAllModels
+    ) return;
+    setTestingModelIds(new Set([modelId]));
+    setModelsTestError("");
+    try {
+      const result = await testOneAvailableModel(modelId);
+      const nextResults = { ...modelTestResults, [modelId]: result };
+      setModelTestResults(nextResults);
+      const saved = await saveModelTestState(
+        providerStorageAlias,
+        modelSortOrder,
+        nextResults,
+        modelBatchSummary?.type === "test" ? modelBatchSummary : null,
+      );
+      if (!saved) setModelsTestError("Test result could not be saved to database.");
+      else if (!result.ok) setModelsTestError(result.error || "Model not reachable");
+    } finally {
+      setTestingModelIds(new Set());
+    }
+  };
+
+  const getBuiltInLlmModels = () => {
+    const merged = [
+      ...models,
+      ...kiloFreeModels.filter((fm) => !models.some((model) => model.id === fm.id)),
+    ];
+    const seen = new Set();
+    return merged.filter((model) => {
+      if (!model?.id || seen.has(model.id)) return false;
+      const kind = getModelKind(model);
+      if (kind && kind !== "llm") return false;
+      seen.add(model.id);
+      return true;
+    });
+  };
+
+  const getAvailableCustomRows = () => getProviderCustomModelRows({
+    customModels,
+    modelAliases,
+    providerAlias: providerStorageAlias,
+    builtInModels: isCompatible ? [] : models,
+    type: "llm",
+  });
+
+  const getActiveAvailableModels = () => {
+    const disabledSet = new Set(disabledModelIds);
+    const rows = [
+      ...getBuiltInLlmModels()
+        .filter((model) => !disabledSet.has(model.id))
+        .map((model) => ({ id: model.id, name: model.name || model.id, kind: "llm", source: "builtin", raw: model })),
+      ...getAvailableCustomRows().map((model) => ({
+        id: model.id,
+        name: model.name || model.id,
+        kind: "llm",
+        source: model.source || "custom",
+        alias: model.alias,
+        raw: model,
+      })),
+    ];
+    const seen = new Set();
+    const deduped = rows.filter((model) => {
+      if (!model.id || seen.has(model.id)) return false;
+      seen.add(model.id);
+      return true;
+    });
+
+    if (modelSortOrder.length === 0) return deduped;
+    const byId = new Map(deduped.map((model) => [model.id, model]));
+    return [
+      ...modelSortOrder.map((id) => byId.get(id)).filter(Boolean),
+      ...deduped.filter((model) => !modelSortOrder.includes(model.id)),
+    ];
+  };
+
+  const handleImportAllAvailableModels = async () => {
+    if (importingAllModels) return;
+    const activeConnection =
+      connections.find((connection) => connection.isActive !== false) || connections[0];
+    const catalogTargetId = activeConnection?.id || (isFreeNoAuth ? providerId : null);
+    if (!catalogTargetId) {
+      setModelBatchSummary({
+        type: "error",
+        text: "Add an active connection first so TopRouter can read the provider /models catalog.",
+      });
+      return;
+    }
+
+    setImportingAllModels(true);
+    setModelBatchSummary(null);
+    setModelsTestError("");
+    try {
+      const res = await fetch(`/api/providers/${catalogTargetId}/models`, { cache: "no-store" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to fetch provider models");
+
+      const liveModels = Array.isArray(data.models) ? data.models : [];
+      const builtInIds = new Set(getBuiltInLlmModels().map((model) => model.id));
+      const existingCustomIds = new Set(getAvailableCustomRows().map((model) => model.id));
+      const toImport = [];
+      const seen = new Set();
+      for (const model of liveModels) {
+        const rawId0 = typeof model === "string" ? model : (model?.id || model?.model || model?.name);
+        const id = providerId === "qoder" && rawId0 ? rawId0.replace(/^qoder\//, "") : rawId0;
+        if (!id || seen.has(id) || builtInIds.has(id) || existingCustomIds.has(id)) continue;
+        const modelObject = typeof model === "string" ? { id } : { ...model, id };
+        const kind = inferCatalogModelKind(modelObject);
+        if (kind !== "llm") continue;
+        seen.add(id);
+        toImport.push({
+          ...modelObject,
+          id,
+          name: modelObject.display_name || modelObject.displayName || modelObject.name || id,
+        });
+      }
+
+      const result = await handleImportCustomModelsBulk(toImport, providerStorageAlias);
+      if (disabledModelIds.length > 0) {
+        await fetch(`/api/models/disabled?providerAlias=${encodeURIComponent(providerStorageAlias)}`, {
+          method: "DELETE",
+        });
+        await fetchDisabledModels();
+      }
+      setModelBatchSummary({
+        type: "import",
+        total: liveModels.length,
+        imported: result.added || 0,
+        skipped: liveModels.length - (result.added || 0),
+        warning: data.warning || "",
+      });
+    } catch (error) {
+      setModelBatchSummary({ type: "error", text: error.message || "Import All failed" });
+    } finally {
+      setImportingAllModels(false);
+    }
+  };
+
+  const handleTestAllAvailableModels = async () => {
+    if (
+      modelTestHydratedProvider !== providerStorageAlias ||
+      testingAllModels
+    ) return;
+    const available = getActiveAvailableModels();
+    if (available.length === 0) return;
+
+    const hasConnection =
+      connections.some((connection) => connection.isActive !== false) || connections.length > 0;
+    if (!hasConnection && !isFreeNoAuth) {
+      setModelBatchSummary({
+        type: "error",
+        text: "Add an active connection first to test provider models.",
+      });
+      return;
+    }
+
+    const results = { ...modelTestResults };
+    const ids = available.map((model) => model.id);
+    let passed = 0;
+    setTestingAllModels(true);
+    setModelsTestError("");
+    setModelBatchSummary(null);
+    setTestingAllProgress({ current: 0, total: available.length });
+
+    try {
+      for (let index = 0; index < available.length; index += 1) {
+        const model = available[index];
+        setTestingModelIds(new Set([model.id]));
+        setTestingAllProgress({ current: index + 1, total: available.length });
+
+        const result = await testOneAvailableModel(model.id);
+        results[model.id] = result;
+        if (result.ok) passed += 1;
+        setModelTestResults({ ...results });
+
+        const completed = index + 1;
+        const checkpointSummary = {
+          type: "test-progress",
+          total: available.length,
+          completed,
+          passed,
+          failed: completed - passed,
+          testedAt: new Date().toISOString(),
+        };
+        const checkpointSaved = await saveModelTestState(
+          providerStorageAlias,
+          ids,
+          results,
+          checkpointSummary,
+        );
+        if (!checkpointSaved) {
+          setModelsTestError(
+            `Test progress ${completed}/${available.length} could not be saved to database.`,
+          );
+        }
+      }
+
+      const sortedOrder = sortModelIdsByTestResult(ids, results);
+      setModelSortOrder(sortedOrder);
+
+      const total = available.length;
+      const failed = total - passed;
+      const finalSummary = {
+        type: "test",
+        total,
+        completed: total,
+        passed,
+        failed,
+        testedAt: new Date().toISOString(),
+      };
+      const saved = await saveModelTestState(
+        providerStorageAlias,
+        sortedOrder,
+        results,
+        finalSummary,
+      );
+      setModelBatchSummary(finalSummary);
+      if (!saved) setModelsTestError("Detection finished, but results could not be saved to database.");
+      else if (failed > 0) setModelsTestError(`${failed} of ${total} models failed the test.`);
+    } catch (error) {
+      setModelBatchSummary({ type: "error", text: error.message || "Test All failed" });
+      setModelsTestError(error.message || "Test All failed");
+    } finally {
+      setTestingModelIds(new Set());
+      setTestingAllProgress({ current: 0, total: 0 });
+      setTestingAllModels(false);
+    }
+  };
+
+  const handleDeleteAllAvailableModels = () => {
+    const builtInIds = isCompatible ? [] : getBuiltInLlmModels().map((model) => model.id);
+    const customRows = getAvailableCustomRows();
+    const total = new Set([...builtInIds, ...customRows.map((model) => model.id)]).size;
+    if (total === 0) return;
+
+    setConfirmState({
+      title: "Delete All Available Models",
+      message: isCompatible
+        ? `Delete all ${total} models from this custom provider? This cannot be undone.`
+        : `Remove all ${total} active models from Available Models? Built-in models will be disabled and can be restored with Active All; imported/custom models will be deleted.`,
+      onConfirm: async () => {
+        setConfirmState(null);
+        try {
+          if (builtInIds.length > 0) {
+            const disableRes = await fetch("/api/models/disabled", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ providerAlias: providerStorageAlias, ids: builtInIds }),
+            });
+            if (!disableRes.ok) throw new Error("Failed to disable built-in models");
+          }
+
+          const customParams = new URLSearchParams({
+            providerAlias: providerStorageAlias,
+            type: "llm",
+          });
+          const customRes = await fetch(`/api/models/custom?${customParams}`, { method: "DELETE" });
+          if (!customRes.ok) throw new Error("Failed to delete imported/custom models");
+
+          const aliasParams = new URLSearchParams({
+            providerAlias: providerStorageAlias,
+            providerId,
+          });
+          const aliasRes = await fetch(`/api/models/alias?${aliasParams}`, { method: "DELETE" });
+          if (!aliasRes.ok) throw new Error("Failed to delete model aliases");
+
+          await Promise.all([fetchDisabledModels(), fetchCustomModels(), fetchAliases()]);
+          setModelTestResults({});
+          setModelSortOrder([]);
+          await clearModelTestState(providerStorageAlias);
+          setModelsTestError("");
+          setModelBatchSummary({ type: "delete", total });
+          if (typeof window !== "undefined") {
+            window.dispatchEvent(
+              new CustomEvent("modelTestStateCleared", {
+                detail: { providerAlias: providerStorageAlias },
+              }),
+            );
+            window.dispatchEvent(new CustomEvent("customModelChanged"));
+          }
+        } catch (error) {
+          setModelBatchSummary({ type: "error", text: error.message || "Delete All failed" });
+        }
+      },
+    });
   };
 
   const renderModelsSection = () => {
@@ -1157,148 +1417,91 @@ export default function ProviderDetailPage() {
           onSetAlias={handleSetAlias}
           onDeleteAlias={handleDeleteAlias}
           onAddCustomModel={(modelId) => handleAddCustomModel(modelId, "llm", providerStorageAlias)}
+          onImportModels={(incomingModels) => handleImportCustomModelsBulk(incomingModels, providerStorageAlias)}
           onDeleteCustomModel={(modelId) => handleDeleteCustomModel(modelId, "llm", providerStorageAlias)}
+          onDeleteAllModels={handleDeleteAllAvailableModels}
           connections={connections}
           isAnthropic={isAnthropicCompatible}
         />
       );
     }
-    // Combine hardcoded models with Kilo free models (deduplicated)
-    // Exclude non-llm models (embedding, tts, etc.) — they have dedicated pages under media-providers
-    const allModels = [
-      ...models,
-      ...kiloFreeModels.filter((fm) => !models.some((m) => m.id === fm.id)),
-    ].filter((m) => { const k = getModelKind(m); return !k || k === "llm"; });
+    const activeRows = getActiveAvailableModels();
     const disabledSet = new Set(disabledModelIds);
-    const displayModels = allModels.filter((m) => !disabledSet.has(m.id));
-    const disabledDisplayModels = allModels.filter((m) => disabledSet.has(m.id));
-    const customModelRows = getProviderCustomModelRows({
-      customModels,
-      modelAliases,
-      providerAlias: providerStorageAlias,
-      builtInModels: models,
-      type: "llm",
-    });
+    const disabledDisplayModels = getBuiltInLlmModels().filter((model) => disabledSet.has(model.id));
+    const customModelRows = getAvailableCustomRows();
 
     return (
-      <div className="flex flex-wrap gap-3">
-        {/* Custom models first */}
-        {customModelRows.map((model) => (
-          <ModelRow
-            key={`${model.source}-${model.fullModel}`}
-            model={{ id: model.id, name: model.name }}
-            fullModel={`${providerDisplayAlias}/${model.id}`}
-            alias={model.alias}
-            copied={copied}
-            onCopy={copy}
-            onSetAlias={() => {}}
-            onDeleteAlias={() => {
-              if (model.source === "custom") {
-                handleDeleteCustomModel(model.id, "llm", providerStorageAlias);
-              } else {
-                handleDeleteAlias(model.alias);
-              }
-            }}
-            testStatus={modelTestResults[model.id]}
-            onTest={connections.length > 0 || isFreeNoAuth ? () => handleTestModel(model.id) : undefined}
-            isTesting={testingModelIds.has(model.id)}
-            isCustom
-            isFree={false}
-            caps={getCaps(`${providerId}/${model.id}`)}
-            thinkingSuffix={resolveThinkingSuffix(model.id)}
-          />
-        ))}
+      <div className="flex w-full flex-col gap-2">
+        {activeRows.map((row) => {
+          const model = row.raw || { id: row.id, name: row.name };
+          const isCustomRow = row.source !== "builtin";
+          const fullModel = `${providerDisplayAlias}/${row.id}`;
+          const deleteCustom = () => {
+            if (row.source === "legacyAlias") {
+              handleDeleteAlias(row.alias);
+            } else {
+              handleDeleteCustomModel(row.id, "llm", providerStorageAlias);
+            }
+          };
 
-        {displayModels.map((model) => {
-          const fullModel = `${providerStorageAlias}/${model.id}`;
-          const oldFormatModel = `${providerId}/${model.id}`;
-          const existingAlias = Object.entries(modelAliases).find(
-            ([, m]) => m === fullModel || m === oldFormatModel
-          )?.[0];
           return (
             <ModelRow
-              key={model.id}
-              model={model}
-              fullModel={`${providerDisplayAlias}/${model.id}`}
-              alias={existingAlias}
+              key={`${row.source}-${providerStorageAlias}/${row.id}`}
+              model={{ ...model, id: row.id, name: row.name || model.name || row.id }}
+              fullModel={fullModel}
               copied={copied}
               onCopy={copy}
-              onSetAlias={(alias) => handleSetAlias(model.id, alias, providerStorageAlias)}
-              onDeleteAlias={() => handleDeleteAlias(existingAlias)}
-              testStatus={modelTestResults[model.id]}
-              onTest={connections.length > 0 || isFreeNoAuth ? () => handleTestModel(model.id) : undefined}
-              isTesting={testingModelIds.has(model.id)}
-              isFree={model.isFree}
-              onDisable={() => handleDisableModel(model.id)}
-              caps={getCaps(`${providerId}/${model.id}`)}
-              thinkingSuffix={resolveThinkingSuffix(model.id)}
+              onDeleteAlias={isCustomRow ? deleteCustom : undefined}
+              testResult={modelTestResults[row.id]}
+              onTest={
+                modelTestHydratedProvider === providerStorageAlias &&
+                (connections.length > 0 || isFreeNoAuth)
+                  ? () => handleTestModel(row.id)
+                  : undefined
+              }
+              isTesting={testingModelIds.has(row.id)}
+              isCustom={isCustomRow}
+              isFree={model.isFree === true || String(row.id).includes(":free")}
+              onDisable={!isCustomRow ? () => handleDisableModel(row.id) : undefined}
+              caps={getCaps(`${providerId}/${row.id}`)}
+              thinkingSuffix={resolveThinkingSuffix(row.id)}
             />
           );
         })}
 
-        {/* Add model button — inline, same style as model chips */}
         <button
           onClick={() => setShowAddCustomModel(true)}
-          className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-primary/40 px-3 py-2 text-xs text-primary transition-colors hover:border-primary hover:bg-primary/5 sm:w-auto"
+          className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-primary/40 px-3 py-2 text-xs text-primary transition-colors hover:border-primary hover:bg-primary/5"
         >
           <span className="material-symbols-outlined text-sm">add</span>
           Add Model
         </button>
 
-        {/* Import Qoder models button — only show for qoder provider */}
-        {providerId === "qoder" && connections.some((conn) => conn.isActive !== false) && (
-          <button
-            onClick={handleImportQoderModels}
-            disabled={importingQoderModels}
-            className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-blue-500/40 px-3 py-2 text-xs text-blue-600 dark:text-blue-400 transition-colors hover:border-blue-500 hover:bg-blue-500/5 sm:w-auto disabled:opacity-50 disabled:cursor-not-allowed"
-          >
-            <span className="material-symbols-outlined text-sm" style={importingQoderModels ? { animation: "spin 1s linear infinite" } : undefined}>
-              {importingQoderModels ? "progress_activity" : "download"}
-            </span>
-            {importingQoderModels ? translate("Fetching...") : translate("Fetch Qoder Models")}
-          </button>
-        )}
-
-        {/* Import Cline /models catalog button — only show for cline and clinepass providers */}
-        {(providerId === "cline" || providerId === "clinepass") && connections.some((conn) => conn.isActive !== false) && (
-          <button
-            onClick={handleImportClineModels}
-            disabled={importingClineModels}
-            className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-blue-500/40 px-3 py-2 text-xs text-blue-600 dark:text-blue-400 transition-colors hover:border-blue-500 hover:bg-blue-500/5 sm:w-auto disabled:opacity-50 disabled:cursor-not-allowed"
-          >
-            <span className="material-symbols-outlined text-sm" style={importingClineModels ? { animation: "spin 1s linear infinite" } : undefined}>
-              {importingClineModels ? "progress_activity" : "download"}
-            </span>
-            {importingClineModels ? translate("Fetching...") : translate("Import from /models")}
-          </button>
-        )}
-
-        {/* Suggested models from provider API — show only models not yet added */}
         {suggestedModels.length > 0 && (() => {
           const addedFullModels = new Set([
             ...Object.values(modelAliases),
             ...customModelRows.map((model) => model.fullModel),
           ]);
-          const hardcodedIds = new Set(models.map((m) => m.id));
+          const hardcodedIds = new Set(models.map((model) => model.id));
           const notAdded = suggestedModels.filter(
-            (m) => !addedFullModels.has(`${providerStorageAlias}/${m.id}`) && !hardcodedIds.has(m.id)
+            (model) => !addedFullModels.has(`${providerStorageAlias}/${model.id}`) && !hardcodedIds.has(model.id)
           );
           if (notAdded.length === 0) return null;
           return (
-            <div className="w-full mt-2">
-              <p className="text-xs text-text-muted mb-2">Suggested free models (≥200k context):</p>
+            <div className="mt-2 w-full">
+              <p className="mb-2 text-xs text-text-muted">Suggested free models (≥200k context):</p>
               <div className="flex flex-wrap gap-2">
-                {notAdded.map((m) => (
+                {notAdded.map((model) => (
                   <button
-                    key={m.id}
+                    key={model.id}
                     onClick={async () => {
-                      await handleAddCustomModel(m.id, "llm", providerStorageAlias);
+                      await handleAddCustomModel(model.id, "llm", providerStorageAlias);
                     }}
-                    className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-black/10 dark:border-white/10 text-xs text-text-muted hover:text-primary hover:border-primary/40 hover:bg-primary/5 transition-colors"
-                    title={`${m.name} · ${(m.contextLength / 1000).toFixed(0)}k ctx`}
+                    className="flex items-center gap-1 rounded-lg border border-black/10 px-2.5 py-1.5 text-xs text-text-muted transition-colors hover:border-primary/40 hover:bg-primary/5 hover:text-primary dark:border-white/10"
+                    title={`${model.name} · ${(model.contextLength / 1000).toFixed(0)}k ctx`}
                   >
                     <span className="material-symbols-outlined text-[13px]">add</span>
-                    {m.id.split("/").pop()}
+                    {model.id.split("/").pop()}
                   </button>
                 ))}
               </div>
@@ -1306,20 +1509,19 @@ export default function ProviderDetailPage() {
           );
         })()}
 
-        {/* Disabled models — restorable */}
         {disabledDisplayModels.length > 0 && (
-          <div className="w-full mt-2">
-            <p className="text-xs text-text-muted mb-2">Disabled models ({disabledDisplayModels.length}):</p>
+          <div className="mt-2 w-full">
+            <p className="mb-2 text-xs text-text-muted">Disabled models ({disabledDisplayModels.length}):</p>
             <div className="flex flex-wrap gap-2">
-              {disabledDisplayModels.map((m) => (
+              {disabledDisplayModels.map((model) => (
                 <button
-                  key={m.id}
-                  onClick={() => handleEnableModel(m.id)}
-                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-dashed border-black/10 dark:border-white/10 text-xs text-text-muted hover:text-primary hover:border-primary/40 hover:bg-primary/5 transition-colors"
+                  key={model.id}
+                  onClick={() => handleEnableModel(model.id)}
+                  className="flex items-center gap-1 rounded-lg border border-dashed border-black/10 px-2.5 py-1.5 text-xs text-text-muted transition-colors hover:border-primary/40 hover:bg-primary/5 hover:text-primary dark:border-white/10"
                   title="Restore model"
                 >
                   <span className="material-symbols-outlined text-[13px]">add</span>
-                  {m.id}
+                  {model.id}
                 </button>
               ))}
             </div>
@@ -1761,27 +1963,73 @@ export default function ProviderDetailPage() {
             )}
           </div>
           {!isCompatible && (() => {
-            const allIds = [
-              ...models,
-              ...kiloFreeModels.filter((fm) => !models.some((m) => m.id === fm.id)),
-            ].filter((m) => { const k = getModelKind(m); return !k || k === "llm"; }).map((m) => m.id);
-            const activeIds = allIds.filter((id) => !disabledModelIds.includes(id));
+            const activeModels = getActiveAvailableModels();
+            const hasConnection = connections.some((connection) => connection.isActive !== false) || isFreeNoAuth;
             return (
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  icon="download"
+                  onClick={handleImportAllAvailableModels}
+                  disabled={!hasConnection || importingAllModels || testingAllModels}
+                  title={hasConnection ? "Import all models from the provider /models endpoint" : "Add an active connection first"}
+                >
+                  {importingAllModels ? "Importing..." : "Import All"}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  icon="science"
+                  onClick={handleTestAllAvailableModels}
+                  disabled={activeModels.length === 0 || testingAllModels || importingAllModels}
+                >
+                  {testingAllModels
+                    ? `Testing ${testingAllProgress.current}/${testingAllProgress.total}`
+                    : `Test All (${activeModels.length})`}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="danger"
+                  icon="delete"
+                  onClick={handleDeleteAllAvailableModels}
+                  disabled={activeModels.length === 0 || testingAllModels || importingAllModels}
+                >
+                  Delete All
+                </Button>
                 {disabledModelIds.length > 0 && (
                   <Button size="sm" variant="secondary" icon="restart_alt" onClick={handleEnableAll}>
                     Active All
-                  </Button>
-                )}
-                {activeIds.length > 0 && (
-                  <Button size="sm" variant="secondary" icon="block" onClick={() => handleDisableAll(activeIds)}>
-                    Disable All
                   </Button>
                 )}
               </div>
             );
           })()}
         </div>
+        {modelBatchSummary && (
+          <div className={`mb-3 rounded-lg border px-3 py-2 text-xs ${
+            modelBatchSummary.type === "error"
+              ? "border-red-500/30 bg-red-500/5 text-red-600 dark:text-red-400"
+              : modelBatchSummary.type === "test-progress" ||
+                  (modelBatchSummary.type === "test" && modelBatchSummary.failed > 0)
+                ? "border-amber-500/30 bg-amber-500/5 text-amber-700 dark:text-amber-400"
+                : "border-green-500/30 bg-green-500/5 text-green-600 dark:text-green-400"
+          }`}>
+            {modelBatchSummary.type === "import" && (
+              <>Imported {modelBatchSummary.imported} new model(s) from {modelBatchSummary.total} returned by /models. {modelBatchSummary.skipped} already existed or were skipped.{modelBatchSummary.warning ? ` ${modelBatchSummary.warning}` : ""}</>
+            )}
+            {modelBatchSummary.type === "test" && (
+              <>Tested {modelBatchSummary.total} models one-by-one: {modelBatchSummary.passed} passed, {modelBatchSummary.failed} failed. Models are now sorted by fastest successful reply.</>
+            )}
+            {modelBatchSummary.type === "test-progress" && (
+              <>Saved Test All checkpoint: {modelBatchSummary.completed}/{modelBatchSummary.total} completed, {modelBatchSummary.passed} passed, {modelBatchSummary.failed} failed. Completed model results were restored from the database.</>
+            )}
+            {modelBatchSummary.type === "delete" && (
+              <>Removed {modelBatchSummary.total} model(s) from Available Models.</>
+            )}
+            {modelBatchSummary.type === "error" && modelBatchSummary.text}
+          </div>
+        )}
         {!!modelsTestError && (
           <div className="mb-3">
             <p className="text-xs text-red-500 break-words">{modelsTestError}</p>

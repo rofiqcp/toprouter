@@ -6,6 +6,7 @@ import { resolveOllamaLocalHost, resolveXiaomiTokenplanBaseUrl, PROVIDERS } from
 import { openaiToCommandCodeRequest } from "open-sse/translator/request/openai-to-commandcode.js";
 import { resolveQoderCredentials, resolveQoderModels } from "open-sse/services/qoderModels.js";
 import { normalizeProviderId } from "@/lib/providerNormalization";
+import { exchangeIbmCloudApiKey, resolveWatsonxBase } from "open-sse/executors/ibm-watsonx.js";
 
 // Probe a webSearch/webFetch provider using its searchConfig/fetchConfig.
 // Returns true if API key is accepted (status !== 401 && !== 403).
@@ -352,6 +353,82 @@ export async function POST(request) {
           break;
         }
 
+        case "navy":
+        case "modelscope":
+        case "aion":
+        case "ainative": {
+          const discoveryUrls = {
+            navy: "https://api.navy/v1/models",
+            modelscope: "https://api-inference.modelscope.cn/v1/models",
+            aion: "https://api.aionlabs.ai/v1/models",
+            ainative: "https://api.ainative.studio/api/v1/models",
+          };
+          const discoveryHeaders = provider === "navy"
+            ? { "User-Agent": "TopRouter/1.0", Accept: "application/json" }
+            : { Accept: "application/json" };
+          const catalogRes = await fetch(discoveryUrls[provider], {
+            headers: discoveryHeaders,
+            signal: AbortSignal.timeout(8000),
+          });
+          if (!catalogRes.ok) {
+            isValid = false;
+            error = `Model catalog unavailable (HTTP ${catalogRes.status})`;
+            break;
+          }
+          const catalog = await catalogRes.json().catch(() => ({}));
+          const list = Array.isArray(catalog) ? catalog : (catalog.data || catalog.models || []);
+          const candidate = provider === "navy"
+            ? list.find((m) => m?.id && m.premium !== true && !m.required_plan)
+            : list.find((m) => m?.id);
+          const model = candidate?.id || getDefaultModel(provider);
+          if (!model) {
+            isValid = false;
+            error = "No chat model available for validation";
+            break;
+          }
+          const cfg = PROVIDERS[provider];
+          const res = await fetch(cfg.baseUrl, {
+            method: "POST",
+            headers: {
+              ...(cfg.headers || {}),
+              Authorization: `Bearer ${apiKey}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              model,
+              messages: [{ role: "user", content: "ping" }],
+              max_tokens: 1,
+              stream: false,
+            }),
+            signal: AbortSignal.timeout(12000),
+          });
+          isValid = res.status !== 401 && res.status !== 403;
+          if (!isValid) error = "Invalid API key";
+          break;
+        }
+
+        case "ibm-watsonx": {
+          const projectId = providerSpecificData?.projectId;
+          const region = providerSpecificData?.region || "us-south";
+          if (!projectId) {
+            isValid = false;
+            error = "IBM watsonx.ai requires a Project ID";
+            break;
+          }
+          const token = await exchangeIbmCloudApiKey(apiKey);
+          const base = resolveWatsonxBase(region);
+          const res = await fetch(
+            `${base}/ml/v1/foundation_model_specs?version=2025-10-25&filters=function_text_chat`,
+            {
+              headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+              signal: AbortSignal.timeout(12000),
+            },
+          );
+          isValid = res.ok;
+          if (!isValid) error = `IBM watsonx access failed (HTTP ${res.status})`;
+          break;
+        }
+
         case "deepseek":
         case "groq":
         case "xai":
@@ -371,7 +448,11 @@ export async function POST(request) {
         case "chutes":
         case "xiaomi-mimo":
         case "xiaomi-tokenplan":
-        case "nvidia": {
+        case "nvidia":
+        case "agnes":
+        case "nscale":
+        case "arcee-ai":
+        case "freeaiapikey": {
           const endpoints = {
             ...Object.fromEntries(
               Object.entries(PROVIDERS).filter(([, t]) => t.validateUrl).map(([id, t]) => [id, t.validateUrl])

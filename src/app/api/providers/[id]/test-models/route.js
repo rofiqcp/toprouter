@@ -22,11 +22,42 @@ export async function POST(request, { params }) {
     const isCompatible = isOpenAICompatibleProvider(providerId) || isAnthropicCompatibleProvider(providerId);
     const alias = PROVIDER_ID_TO_ALIAS[providerId] || providerId;
 
-    let models = getProviderModels(alias);
+    // Manual/compatible providers can send their currently displayed model
+    // list so the whole set can be tested in one request. Keep the old
+    // provider-catalog fallback for built-in providers and callers without a body.
+    let requestedModels = [];
+    try {
+      const body = await request.json();
+      if (Array.isArray(body?.models)) {
+        requestedModels = body.models
+          .slice(0, 500)
+          .map((model) => {
+            if (typeof model === "string") {
+              return { id: model, name: model, kind: "llm" };
+            }
+            const id = model?.id || model?.name;
+            return id
+              ? {
+                  id,
+                  name: model?.name || id,
+                  kind: model?.kind || model?.type || "llm",
+                }
+              : null;
+          })
+          .filter(Boolean);
+      }
+    } catch {
+      // Empty body is valid for existing callers.
+    }
+
+    let models = requestedModels.length > 0
+      ? requestedModels
+      : getProviderModels(alias);
 
     const baseUrl = `http://127.0.0.1:${process.env.PORT || UPDATER_CONFIG.appPort}`;
 
-    // Compatible providers: fetch live model list
+    // Compatible providers: fetch live model list when the caller did not
+    // provide an explicit manual/custom model list.
     if (isCompatible && models.length === 0) {
       try {
         const modelsRes = await fetch(`${baseUrl}/api/providers/${id}/models`);
@@ -49,13 +80,19 @@ export async function POST(request, { params }) {
     const results = [{ modelId: first.id, name: first.name || first.id, ...firstResult }];
 
     if (rest.length > 0) {
-      const restResults = await Promise.all(
-        rest.map(async (model) => {
-          const result = await pingModelByKind(`${alias}/${model.id}`, model.kind || model.type || "llm", baseUrl);
-          return { modelId: model.id, name: model.name || model.id, ...result };
-        })
-      );
-      results.push(...restResults);
+      // Avoid blasting providers with hundreds of simultaneous requests.
+      // Test in small parallel batches so "Test All" remains stable on large catalogs.
+      const batchSize = 8;
+      for (let index = 0; index < rest.length; index += batchSize) {
+        const batch = rest.slice(index, index + batchSize);
+        const batchResults = await Promise.all(
+          batch.map(async (model) => {
+            const result = await pingModelByKind(`${alias}/${model.id}`, model.kind || model.type || "llm", baseUrl);
+            return { modelId: model.id, name: model.name || model.id, ...result };
+          })
+        );
+        results.push(...batchResults);
+      }
     }
 
     return NextResponse.json({ provider: providerId, connectionId: id, results });

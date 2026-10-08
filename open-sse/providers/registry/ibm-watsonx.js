@@ -1,0 +1,40 @@
+export default {
+  id: "ibm-watsonx",
+  priority: 24,
+  hasFree: true,
+  alias: "watsonx",
+  hasProviderSpecificData: true,
+  regions: [
+    { id: "us-south", label: "Dallas (us-south)" },
+    { id: "eu-de", label: "Frankfurt (eu-de)" },
+    { id: "eu-gb", label: "London (eu-gb)" },
+    { id: "jp-tok", label: "Tokyo (jp-tok)" },
+    { id: "au-syd", label: "Sydney (au-syd)" },
+    { id: "ca-tor", label: "Toronto (ca-tor)" },
+    { id: "ap-south-1", label: "Mumbai AWS (ap-south-1)" },
+  ],
+  defaultRegion: "us-south",
+  display: {
+    name: "IBM watsonx.ai Lite",
+    icon: "database",
+    color: "#0F62FE",
+    textIcon: "WX",
+    website: "https://www.ibm.com/watsonx",
+    notice: {
+      text: "IBM watsonx.ai Lite includes a recurring monthly foundation-model allowance. Requires IBM Cloud API key + watsonx project ID.",
+      apiKeyUrl: "https://cloud.ibm.com/iam/apikeys",
+    },
+  },
+  category: "freeTier",
+  authType: "apikey",
+  authModes: ["apikey"],
+  passthroughModels: true,
+  transport: {
+    baseUrl: "https://us-south.ml.cloud.ibm.com/ml/v1/chat/completions",
+    format: "openai",
+    executor: "ibm-watsonx",
+  },
+  models: [
+    { id: "ibm/granite-4-h-small", name: "Granite 4 H Small", contextLength: 131072 },
+  ],
+};

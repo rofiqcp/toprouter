@@ -113,3 +113,6 @@ database.json.*
 # Local runtime logs
 /log/
 /backups/
+
+# External LLM gateway source-code research; keep all nested Git repositories local
+/referensi/

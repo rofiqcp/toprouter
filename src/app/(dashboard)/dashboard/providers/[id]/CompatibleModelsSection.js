@@ -1,100 +1,71 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import PropTypes from "prop-types";
 import { Button } from "@/shared/components";
 import { getProviderCustomModelRows } from "@/shared/utils/providerCustomModels";
-function CompatibleModelRow({ modelId, fullModel, copied, onCopy, onDeleteAlias, onTest, testStatus, isTesting }) {
-  const borderColor = testStatus === "ok"
-    ? "border-green-500/40"
-    : testStatus === "error"
-    ? "border-red-500/40"
-    : "border-border";
+import {
+  loadModelTestState,
+  normalizeModelTestResult,
+  saveModelTestState,
+  sortModelIdsByTestResult,
+} from "@/shared/utils/modelTestResult";
+import ModelRow from "./ModelRow";
 
-  const iconColor = testStatus === "ok"
-    ? "#22c55e"
-    : testStatus === "error"
-    ? "#ef4444"
-    : undefined;
-
-  return (
-    <div className={`flex items-center gap-3 p-3 rounded-lg border ${borderColor} hover:bg-sidebar/50`}>
-      <span
-        className="material-symbols-outlined text-base text-text-muted"
-        style={iconColor ? { color: iconColor } : undefined}
-      >
-        {testStatus === "ok" ? "check_circle" : testStatus === "error" ? "cancel" : "smart_toy"}
-      </span>
-      <div className="flex-1 min-w-0">
-        <p className="text-sm font-medium truncate">{modelId}</p>
-        <div className="flex items-center gap-1 mt-1">
-          <code className="text-xs text-text-muted font-mono bg-sidebar px-1.5 py-0.5 rounded">{fullModel}</code>
-          <div className="relative group/btn">
-            <button
-              onClick={() => onCopy(fullModel, `model-${modelId}`)}
-              className="p-0.5 hover:bg-sidebar rounded text-text-muted hover:text-primary"
-            >
-              <span className="material-symbols-outlined text-sm">
-                {copied === `model-${modelId}` ? "check" : "content_copy"}
-              </span>
-            </button>
-            <span className="pointer-events-none absolute top-5 left-1/2 -translate-x-1/2 text-[10px] text-text-muted whitespace-nowrap opacity-0 group-hover/btn:opacity-100 transition-opacity">
-              {copied === `model-${modelId}` ? "Copied!" : "Copy"}
-            </span>
-          </div>
-          {onTest && (
-            <div className="relative group/btn">
-              <button
-                onClick={onTest}
-                disabled={isTesting}
-                className="p-0.5 hover:bg-sidebar rounded text-text-muted hover:text-primary transition-colors"
-              >
-                <span className="material-symbols-outlined text-sm" style={isTesting ? { animation: "spin 1s linear infinite" } : undefined}>
-                  {isTesting ? "progress_activity" : "science"}
-                </span>
-              </button>
-              <span className="pointer-events-none absolute top-5 left-1/2 -translate-x-1/2 text-[10px] text-text-muted whitespace-nowrap opacity-0 group-hover/btn:opacity-100 transition-opacity">
-                {isTesting ? "Testing..." : "Test"}
-              </span>
-            </div>
-          )}
-        </div>
-      </div>
-      <button
-        onClick={onDeleteAlias}
-        className="p-1 hover:bg-red-50 rounded text-red-500"
-        title="Remove model"
-      >
-        <span className="material-symbols-outlined text-sm">delete</span>
-      </button>
-    </div>
-  );
-}
-
-export default function CompatibleModelsSection({ providerStorageAlias, providerDisplayAlias, modelAliases, customModels, copied, onCopy, onDeleteAlias, onAddCustomModel, onDeleteCustomModel, connections, isAnthropic }) {
+export default function CompatibleModelsSection({
+  providerStorageAlias,
+  providerDisplayAlias,
+  modelAliases,
+  customModels,
+  copied,
+  onCopy,
+  onDeleteAlias,
+  onAddCustomModel,
+  onImportModels,
+  onDeleteCustomModel,
+  onDeleteAllModels,
+  connections,
+  isAnthropic,
+}) {
   const [newModel, setNewModel] = useState("");
   const [adding, setAdding] = useState(false);
   const [importing, setImporting] = useState(false);
   const [testingModelId, setTestingModelId] = useState(null);
+  const [testingAllModels, setTestingAllModels] = useState(false);
+  const [testingProgress, setTestingProgress] = useState({ current: 0, total: 0 });
   const [modelTestResults, setModelTestResults] = useState({});
+  const [sortedModelIds, setSortedModelIds] = useState([]);
+  const [modelTestHydratedProvider, setModelTestHydratedProvider] = useState(null);
+  const [batchTestSummary, setBatchTestSummary] = useState(null);
 
-  const handleTestModel = async (modelId) => {
-    if (testingModelId) return;
-    setTestingModelId(modelId);
-    try {
-      const res = await fetch("/api/models/test", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ model: `${providerStorageAlias}/${modelId}` }),
-      });
-      const data = await res.json();
-      setModelTestResults((prev) => ({ ...prev, [modelId]: data.ok ? "ok" : "error" }));
-    } catch {
-      setModelTestResults((prev) => ({ ...prev, [modelId]: "error" }));
-    } finally {
+  useEffect(() => {
+    let cancelled = false;
+    loadModelTestState(providerStorageAlias).then((persisted) => {
+      if (cancelled) return;
+      setSortedModelIds(persisted.order);
+      setModelTestResults(persisted.results);
+      if (persisted.summary?.type === "test" || persisted.summary?.type === "test-progress") {
+        setBatchTestSummary(persisted.summary);
+      }
       setTestingModelId(null);
-    }
-  };
+      setTestingAllModels(false);
+      setTestingProgress({ current: 0, total: 0 });
+      setModelTestHydratedProvider(providerStorageAlias);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [providerStorageAlias]);
+
+  useEffect(() => {
+    const handleReset = (event) => {
+      if (event?.detail?.providerAlias !== providerStorageAlias) return;
+      setSortedModelIds([]);
+      setModelTestResults({});
+    };
+    window.addEventListener("modelTestStateCleared", handleReset);
+    return () => window.removeEventListener("modelTestStateCleared", handleReset);
+  }, [providerStorageAlias]);
 
   const allModels = getProviderCustomModelRows({
     customModels,
@@ -102,6 +73,128 @@ export default function CompatibleModelsSection({ providerStorageAlias, provider
     providerAlias: providerStorageAlias,
     type: "llm",
   });
+
+  const modelById = new Map(allModels.map((model) => [model.id, model]));
+  const displayedModels = sortedModelIds.length > 0
+    ? [
+        ...sortedModelIds.map((id) => modelById.get(id)).filter(Boolean),
+        ...allModels.filter((model) => !sortedModelIds.includes(model.id)),
+      ]
+    : allModels;
+
+  const testOneModel = async (modelId) => {
+    const startedAt = performance.now();
+    try {
+      const res = await fetch("/api/models/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model: `${providerStorageAlias}/${modelId}` }),
+      });
+      const data = await res.json().catch(() => ({}));
+      return normalizeModelTestResult(data, Math.round(performance.now() - startedAt));
+    } catch (error) {
+      return normalizeModelTestResult(
+        { ok: false, error: error.message || "Network error", accessed: false, replied: false },
+        Math.round(performance.now() - startedAt),
+      );
+    }
+  };
+
+  const handleTestModel = async (modelId) => {
+    if (
+      modelTestHydratedProvider !== providerStorageAlias ||
+      testingModelId ||
+      testingAllModels
+    ) return;
+    setTestingModelId(modelId);
+    setBatchTestSummary(null);
+    try {
+      const result = await testOneModel(modelId);
+      const nextResults = { ...modelTestResults, [modelId]: result };
+      setModelTestResults(nextResults);
+      const saved = await saveModelTestState(
+        providerStorageAlias,
+        sortedModelIds,
+        nextResults,
+        batchTestSummary?.type === "test" ? batchTestSummary : null,
+      );
+      if (!saved) alert("Test result could not be saved to database.");
+    } finally {
+      setTestingModelId(null);
+    }
+  };
+
+  const handleTestAllModels = async () => {
+    if (
+      modelTestHydratedProvider !== providerStorageAlias ||
+      testingAllModels ||
+      testingModelId ||
+      displayedModels.length === 0
+    ) return;
+    const activeConnection =
+      connections.find((conn) => conn.isActive !== false) || connections[0];
+    if (!activeConnection?.id) return;
+
+    const testSequence = [...displayedModels];
+    const results = { ...modelTestResults };
+    const ids = testSequence.map((model) => model.id);
+    let passed = 0;
+
+    setTestingAllModels(true);
+    setBatchTestSummary(null);
+    setTestingProgress({ current: 0, total: testSequence.length });
+
+    try {
+      for (let index = 0; index < testSequence.length; index += 1) {
+        const model = testSequence[index];
+        setTestingModelId(model.id);
+        setTestingProgress({ current: index + 1, total: testSequence.length });
+
+        const result = await testOneModel(model.id);
+        results[model.id] = result;
+        if (result.ok) passed += 1;
+        setModelTestResults({ ...results });
+
+        const completed = index + 1;
+        const checkpointSummary = {
+          type: "test-progress",
+          total: testSequence.length,
+          completed,
+          passed,
+          failed: completed - passed,
+          testedAt: new Date().toISOString(),
+        };
+        await saveModelTestState(
+          providerStorageAlias,
+          ids,
+          results,
+          checkpointSummary,
+        );
+      }
+
+      const sortedOrder = sortModelIdsByTestResult(ids, results);
+      setSortedModelIds(sortedOrder);
+      const finalSummary = {
+        type: "test",
+        total: testSequence.length,
+        completed: testSequence.length,
+        passed,
+        failed: testSequence.length - passed,
+        testedAt: new Date().toISOString(),
+      };
+      const saved = await saveModelTestState(
+        providerStorageAlias,
+        sortedOrder,
+        results,
+        finalSummary,
+      );
+      setBatchTestSummary({ ...finalSummary, storageError: !saved });
+    } finally {
+      setTestingModelId(null);
+      setTestingAllModels(false);
+      setTestingProgress({ current: 0, total: 0 });
+    }
+  };
 
   const handleAdd = async () => {
     if (!newModel.trim() || adding) return;
@@ -128,8 +221,9 @@ export default function CompatibleModelsSection({ providerStorageAlias, provider
     if (!activeConnection) return;
 
     setImporting(true);
+    setBatchTestSummary(null);
     try {
-      const res = await fetch(`/api/providers/${activeConnection.id}/models`);
+      const res = await fetch(`/api/providers/${activeConnection.id}/models`, { cache: "no-store" });
       const data = await res.json();
       if (!res.ok) {
         alert(data.error || "Failed to import models");
@@ -140,19 +234,15 @@ export default function CompatibleModelsSection({ providerStorageAlias, provider
         alert("No models returned from /models.");
         return;
       }
-      let importedCount = 0;
-      for (const model of models) {
-        const modelId = model.id || model.name || model.model;
-        if (!modelId) continue;
-        if (allModels.some((entry) => entry.id === modelId)) continue;
-        await onAddCustomModel(modelId);
-        importedCount += 1;
-      }
-      if (importedCount === 0) {
-        alert("No new models were added.");
-      }
+      const result = await onImportModels(models);
+      setBatchTestSummary({
+        imported: result?.added || 0,
+        returned: models.length,
+        warning: data.warning || "",
+      });
     } catch (error) {
       console.log("Error importing models:", error);
+      alert(error.message || "Failed to import models");
     } finally {
       setImporting(false);
     }
@@ -166,9 +256,11 @@ export default function CompatibleModelsSection({ providerStorageAlias, provider
         Add {isAnthropic ? "Anthropic" : "OpenAI"}-compatible models manually or import them from the /models endpoint.
       </p>
 
-      <div className="flex items-end gap-2 flex-wrap">
-        <div className="flex-1 min-w-[240px]">
-          <label htmlFor="new-compatible-model-input" className="text-xs text-text-muted mb-1 block">Model ID</label>
+      <div className="flex flex-wrap items-end gap-2">
+        <div className="min-w-[240px] flex-1">
+          <label htmlFor="new-compatible-model-input" className="mb-1 block text-xs text-text-muted">
+            Model ID
+          </label>
           <input
             id="new-compatible-model-input"
             type="text"
@@ -176,36 +268,100 @@ export default function CompatibleModelsSection({ providerStorageAlias, provider
             onChange={(e) => setNewModel(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && handleAdd()}
             placeholder={isAnthropic ? "claude-3-opus-20240229" : "gpt-4o"}
-            className="w-full px-3 py-2 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary"
+            className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm focus:border-primary focus:outline-none"
           />
         </div>
         <Button size="sm" icon="add" onClick={handleAdd} disabled={!newModel.trim() || adding}>
           {adding ? "Adding..." : "Add"}
         </Button>
-        <Button size="sm" variant="secondary" icon="download" onClick={handleImport} disabled={!canImport || importing}>
-          {importing ? "Importing..." : "Import from /models"}
+        <Button
+          size="sm"
+          variant="secondary"
+          icon="download"
+          onClick={handleImport}
+          disabled={!canImport || importing || testingAllModels}
+        >
+          {importing ? "Importing..." : "Import All"}
+        </Button>
+        <Button
+          size="sm"
+          variant="secondary"
+          icon="science"
+          onClick={handleTestAllModels}
+          disabled={
+            modelTestHydratedProvider !== providerStorageAlias ||
+            !canImport ||
+            allModels.length === 0 ||
+            testingAllModels ||
+            !!testingModelId
+          }
+        >
+          {testingAllModels
+            ? `Testing ${testingProgress.current}/${testingProgress.total}`
+            : `Test All (${allModels.length})`}
+        </Button>
+        <Button
+          size="sm"
+          variant="danger"
+          icon="delete"
+          onClick={onDeleteAllModels}
+          disabled={allModels.length === 0 || importing || testingAllModels}
+        >
+          Delete All
         </Button>
       </div>
 
       {!canImport && (
         <p className="text-xs text-text-muted">
-          Add a connection to enable importing models.
+          Add an active connection to enable importing and testing models.
         </p>
       )}
 
-      {allModels.length > 0 && (
-        <div className="flex flex-col gap-3">
-          {allModels.map(({ id, alias, source }) => (
-            <CompatibleModelRow
+      {batchTestSummary && (
+        <div
+          className={`rounded-lg border px-3 py-2 text-xs ${
+            batchTestSummary.failed > 0
+              ? "border-amber-500/30 bg-amber-500/5 text-amber-700 dark:text-amber-400"
+              : "border-green-500/30 bg-green-500/5 text-green-600 dark:text-green-400"
+          }`}
+        >
+          {Number.isFinite(batchTestSummary.returned) ? (
+            <>
+              Imported {batchTestSummary.imported} new model(s) from {batchTestSummary.returned} returned by /models.
+              {batchTestSummary.warning ? ` ${batchTestSummary.warning}` : ""}
+            </>
+          ) : batchTestSummary.type === "test-progress" ? (
+            <>
+              Saved Test All checkpoint: {batchTestSummary.completed}/{batchTestSummary.total} completed, {batchTestSummary.passed} passed, {batchTestSummary.failed} failed.
+              Completed model results were restored from the database.
+            </>
+          ) : (
+            <>
+              Tested {batchTestSummary.total} models: {batchTestSummary.passed} passed, {batchTestSummary.failed} failed.
+              Results are sorted by fastest successful reply.
+            </>
+          )}
+        </div>
+      )}
+
+      {displayedModels.length > 0 && (
+        <div className="flex w-full flex-col gap-2">
+          {displayedModels.map(({ id, name, alias, source }) => (
+            <ModelRow
               key={`${source}-${providerStorageAlias}/${id}`}
-              modelId={id}
+              model={{ id, name: name || id }}
               fullModel={`${providerDisplayAlias}/${id}`}
               copied={copied}
               onCopy={onCopy}
               onDeleteAlias={() => source === "custom" ? onDeleteCustomModel(id) : onDeleteAlias(alias)}
-              onTest={connections.length > 0 ? () => handleTestModel(id) : undefined}
-              testStatus={modelTestResults[id]}
+              onTest={
+                modelTestHydratedProvider === providerStorageAlias && connections.length > 0
+                  ? () => handleTestModel(id)
+                  : undefined
+              }
+              testResult={modelTestResults[id]}
               isTesting={testingModelId === id}
+              isCustom
             />
           ))}
         </div>
@@ -223,7 +379,9 @@ CompatibleModelsSection.propTypes = {
   onCopy: PropTypes.func.isRequired,
   onDeleteAlias: PropTypes.func.isRequired,
   onAddCustomModel: PropTypes.func.isRequired,
+  onImportModels: PropTypes.func.isRequired,
   onDeleteCustomModel: PropTypes.func.isRequired,
+  onDeleteAllModels: PropTypes.func.isRequired,
   connections: PropTypes.arrayOf(PropTypes.shape({
     id: PropTypes.string,
     isActive: PropTypes.bool,

@@ -123,6 +123,27 @@ import p119 from "./selfhosted-embedding.js";
 import p120 from "./fish-audio.js";
 import p121 from "./alitp-intl.js";
 import p122 from "./xquik.js";
+import topRequesty from "./requesty.js";
+import topOvhcloud from "./ovhcloud.js";
+import topOrcarouter from "./orcarouter.js";
+import topSealion from "./sealion.js";
+import topNara from "./nara.js";
+import topPollinations from "./pollinations.js";
+import topAnyapi from "./anyapi.js";
+import topUnorouter from "./unorouter.js";
+import topXkiro from "./xkiro.js";
+import topRouteway from "./routeway.js";
+import topAihorde from "./aihorde.js";
+import topScaleway from "./scaleway.js";
+import topNavy from "./navy.js";
+import topAgnes from "./agnes.js";
+import topModelscope from "./modelscope.js";
+import topAion from "./aion.js";
+import topIbmWatsonx from "./ibm-watsonx.js";
+import topNscale from "./nscale.js";
+import topArceeAi from "./arcee-ai.js";
+import topFreeaiapikey from "./freeaiapikey.js";
+import topAinative from "./ainative.js";
 import topKie from "./kie.js";
 import topDeapi from "./deapi.js";
 
@@ -249,6 +270,27 @@ export default [
   p120,
   p121,
   p122,
+  topRequesty,
+  topOvhcloud,
+  topOrcarouter,
+  topSealion,
+  topNara,
+  topPollinations,
+  topAnyapi,
+  topUnorouter,
+  topXkiro,
+  topRouteway,
+  topAihorde,
+  topScaleway,
+  topNavy,
+  topAgnes,
+  topModelscope,
+  topAion,
+  topIbmWatsonx,
+  topNscale,
+  topArceeAi,
+  topFreeaiapikey,
+  topAinative,
   topKie,
   topDeapi,
 ];

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getProviderConnections } from "@/models";
 import {
   FREE_PROVIDERS,
+  FREE_TIER_PROVIDERS,
   OAUTH_PROVIDERS,
   APIKEY_PROVIDERS,
   OPENAI_COMPATIBLE_PREFIX,
@@ -55,11 +56,20 @@ export async function POST(request) {
     if (mode === "provider" && providerId) {
       connectionsToTest = allConnections.filter((c) => c.provider === providerId);
     } else if (mode === "oauth") {
-      connectionsToTest = allConnections.filter((c) => getAuthGroup(c.provider, c) === "oauth");
+      // Section-based batching: test every connection shown under OAuth Providers,
+      // including dual-auth API-key connections for OAuth-capable providers.
+      connectionsToTest = allConnections.filter((c) => !!OAUTH_PROVIDERS[c.provider]);
     } else if (mode === "free") {
-      connectionsToTest = allConnections.filter((c) => getAuthGroup(c.provider, c) === "free");
+      // Free Tier includes category:"free", category:"freeTier", and hasFree providers.
+      connectionsToTest = allConnections.filter(
+        (c) => !!FREE_PROVIDERS[c.provider] || !!FREE_TIER_PROVIDERS[c.provider]
+      );
     } else if (mode === "apikey") {
-      connectionsToTest = allConnections.filter((c) => getAuthGroup(c.provider, c) === "apikey");
+      // Match the API Key Providers section exactly; free-tier providers are
+      // intentionally excluded because they have their own section/actions.
+      connectionsToTest = allConnections.filter(
+        (c) => !!APIKEY_PROVIDERS[c.provider] && !FREE_TIER_PROVIDERS[c.provider]
+      );
     } else if (mode === "compatible") {
       connectionsToTest = allConnections.filter((c) => isCompatibleProvider(c.provider));
     } else if (mode === "all") {

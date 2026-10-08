@@ -1,0 +1,35 @@
+export default {
+  id: "navy",
+  priority: 18,
+  hasFree: true,
+  alias: "navy",
+  display: {
+    name: "NavyAI",
+    icon: "sailing",
+    color: "#2563EB",
+    textIcon: "NV",
+    website: "https://api.navy",
+    notice: {
+      text: "Free plan: 150K tokens/day shared pool, 20 RPM. /v1/models is public and marks premium/plan-gated models.",
+      apiKeyUrl: "https://api.navy",
+    },
+  },
+  category: "freeTier",
+  authType: "apikey",
+  authModes: ["apikey"],
+  passthroughModels: true,
+  transport: {
+    baseUrl: "https://api.navy/v1/chat/completions",
+    validateUrl: "https://api.navy/v1/models",
+    headers: { "User-Agent": "TopRouter/1.0" },
+  },
+  modelsFetcher: { url: "https://api.navy/v1/models", type: "navy-free" },
+  models: [
+    { id: "llama-3.3-70b-instruct", name: "Llama 3.3 70B Instruct", contextLength: 131072 },
+    { id: "gemma-4-31b-it", name: "Gemma 4 31B IT", contextLength: 262144, supportsVision: true, supportsReasoning: true },
+    { id: "deepseek-v4-flash", name: "DeepSeek V4 Flash", contextLength: 1048576, supportsReasoning: true },
+    { id: "deepseek-chat", name: "DeepSeek Chat", contextLength: 131072 },
+    { id: "mistral-small-latest", name: "Mistral Small", contextLength: 262144, supportsVision: true, supportsReasoning: true },
+    { id: "llama-4-scout", name: "Llama 4 Scout", contextLength: 10000000, supportsVision: true },
+  ],
+};

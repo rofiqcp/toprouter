@@ -19,6 +19,7 @@ import {
   KIMCHI_CONFIG,
 } from "@/lib/oauth/constants/oauth";
 import { buildClineHeaders } from "@/shared/utils/clineAuth";
+import { exchangeIbmCloudApiKey, resolveWatsonxBase } from "open-sse/executors/ibm-watsonx.js";
 
 // OAuth provider test endpoints
 const OAUTH_TEST_CONFIG = {
@@ -801,12 +802,130 @@ async function testApiKeyConnection(connection, effectiveProxy = null) {
         );
         return { valid: exRes.ok, error: exRes.ok ? null : "Invalid Personal Access Token" };
       }
-case "llm7": {
+      case "navy":
+      case "modelscope":
+      case "aion":
+      case "ainative": {
+        const discoveryUrls = {
+          navy: "https://api.navy/v1/models",
+          modelscope: "https://api-inference.modelscope.cn/v1/models",
+          aion: "https://api.aionlabs.ai/v1/models",
+          ainative: "https://api.ainative.studio/api/v1/models",
+        };
+        const discoveryHeaders = connection.provider === "navy"
+          ? { "User-Agent": "TopRouter/1.0", Accept: "application/json" }
+          : { Accept: "application/json" };
+        const catalogRes = await fetchWithConnectionProxy(
+          discoveryUrls[connection.provider],
+          { headers: discoveryHeaders },
+          effectiveProxy,
+        );
+        if (!catalogRes.ok) {
+          return { valid: false, error: `Model catalog unavailable (HTTP ${catalogRes.status})` };
+        }
+        const catalog = await catalogRes.json().catch(() => ({}));
+        const list = Array.isArray(catalog) ? catalog : (catalog.data || catalog.models || []);
+        const candidate = connection.provider === "navy"
+          ? list.find((m) => m?.id && m.premium !== true && !m.required_plan)
+          : list.find((m) => m?.id);
+        const model = connection.defaultModel || candidate?.id || getDefaultModel(connection.provider);
+        if (!model) return { valid: false, error: "No chat model available for validation" };
+        const cfg = PROVIDERS[connection.provider];
+        const res = await fetchWithConnectionProxy(cfg.baseUrl, {
+          method: "POST",
+          headers: {
+            ...(cfg.headers || {}),
+            Authorization: `Bearer ${connection.apiKey}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            model,
+            messages: [{ role: "user", content: "ping" }],
+            max_tokens: 1,
+            stream: false,
+          }),
+        }, effectiveProxy);
+        const valid = res.status !== 401 && res.status !== 403;
+        return { valid, error: valid ? null : "Invalid API key" };
+      }
+      case "agnes":
+      case "nscale":
+      case "arcee-ai": {
+        const modelUrls = {
+          agnes: "https://apihub.agnes-ai.com/v1/models",
+          nscale: "https://inference.api.nscale.com/v1/models",
+          "arcee-ai": "https://api.arcee.ai/api/v1/models",
+        };
+        const res = await fetchWithConnectionProxy(modelUrls[connection.provider], {
+          headers: { Authorization: `Bearer ${connection.apiKey}`, Accept: "application/json" },
+        }, effectiveProxy);
+        return { valid: res.ok, error: res.ok ? null : "Invalid API key or provider access" };
+      }
+      case "freeaiapikey": {
+        const res = await fetchWithConnectionProxy("https://api.freeaiapikey.com/v1/models", {
+          headers: { Authorization: `Bearer ${connection.apiKey}`, Accept: "application/json" },
+        }, effectiveProxy);
+        return {
+          valid: res.ok,
+          error: res.ok ? null : `FreeAIAPIKey upstream unavailable or key invalid (HTTP ${res.status})`,
+        };
+      }
+      case "ibm-watsonx": {
+        const psd = connection.providerSpecificData || {};
+        if (!psd.projectId) return { valid: false, error: "Missing IBM watsonx Project ID" };
+        const token = await exchangeIbmCloudApiKey(connection.apiKey, effectiveProxy);
+        const base = resolveWatsonxBase(psd.region || "us-south");
+        const res = await fetchWithConnectionProxy(
+          `${base}/ml/v1/foundation_model_specs?version=2025-10-25&filters=function_text_chat`,
+          { headers: { Authorization: `Bearer ${token}`, Accept: "application/json" } },
+          effectiveProxy,
+        );
+        return { valid: res.ok, error: res.ok ? null : `IBM watsonx access failed (HTTP ${res.status})` };
+      }
+      case "llm7": {
         const baseUrl = connection.providerSpecificData?.baseUrl || "https://api.llm7.io/v1";
         const res = await fetchWithConnectionProxy(`${baseUrl.replace(/\/$/, "")}/models`, {
           headers: { Authorization: `Bearer ${connection.apiKey}` },
         }, effectiveProxy);
         return { valid: res.ok, error: res.ok ? null : "Invalid API key or base URL" };
+      }
+      case "requesty":
+      case "ovhcloud":
+      case "orcarouter":
+      case "sealion":
+      case "nara":
+      case "anyapi":
+      case "unorouter":
+      case "routeway":
+      case "scaleway": {
+        const cfg = PROVIDERS[connection.provider];
+        const model = connection.defaultModel || getDefaultModel(connection.provider);
+        const res = await fetchWithConnectionProxy(cfg.baseUrl, {
+          method: "POST",
+          headers: { ...(cfg.headers || {}), Authorization: `Bearer ${connection.apiKey}`, "content-type": "application/json" },
+          body: JSON.stringify({ model, messages: [{ role: "user", content: "ping" }], max_tokens: 1, stream: false }),
+        }, effectiveProxy);
+        const valid = res.status !== 401 && res.status !== 403;
+        return { valid, error: valid ? null : "Invalid API key" };
+      }
+      case "pollinations": {
+        const res = await fetchWithConnectionProxy("https://gen.pollinations.ai/account/key", {
+          headers: { Authorization: `Bearer ${connection.apiKey}` },
+        }, effectiveProxy);
+        const valid = res.ok || res.status === 402 || res.status === 403;
+        return { valid, error: valid ? null : "Invalid API key" };
+      }
+      case "xkiro": {
+        const res = await fetchWithConnectionProxy("https://api.xkiro.com/v1/usage", {
+          headers: { Authorization: `Bearer ${connection.apiKey}` },
+        }, effectiveProxy);
+        return { valid: res.ok, error: res.ok ? null : "Invalid API key" };
+      }
+      case "aihorde": {
+        const res = await fetchWithConnectionProxy("https://oai.aihorde.net/v1/models", {
+          headers: { Authorization: `Bearer ${connection.apiKey || "0000000000"}` },
+        }, effectiveProxy);
+        return { valid: res.ok, error: res.ok ? null : "AI Horde unavailable" };
       }
       case "kimchi": {
         // Dual-auth: same validation endpoint as the OAuth flow — the token (API key

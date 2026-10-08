@@ -33,19 +33,32 @@ export async function PUT(request) {
   }
 }
 
-// DELETE /api/models/alias?alias=xxx - Delete alias
+// DELETE /api/models/alias?alias=xxx
+// DELETE /api/models/alias?providerAlias=xxx[&providerId=yyy] - delete all aliases targeting a provider.
 export async function DELETE(request) {
   try {
     const { searchParams } = new URL(request.url);
     const alias = searchParams.get("alias");
+    const providerAlias = searchParams.get("providerAlias");
+    const providerId = searchParams.get("providerId");
 
-    if (!alias) {
-      return NextResponse.json({ error: "Alias required" }, { status: 400 });
+    if (alias) {
+      await deleteModelAlias(alias);
+      return NextResponse.json({ success: true, deleted: 1 });
     }
 
-    await deleteModelAlias(alias);
+    if (providerAlias) {
+      const aliases = await getModelAliases();
+      const prefixes = [providerAlias + "/"];
+      if (providerId && providerId !== providerAlias) prefixes.push(providerId + "/");
+      const matches = Object.entries(aliases)
+        .filter(([, model]) => typeof model === "string" && prefixes.some((prefix) => model.startsWith(prefix)))
+        .map(([name]) => name);
+      for (const name of matches) await deleteModelAlias(name);
+      return NextResponse.json({ success: true, deleted: matches.length });
+    }
 
-    return NextResponse.json({ success: true });
+    return NextResponse.json({ error: "alias or providerAlias required" }, { status: 400 });
   } catch (error) {
     console.log("Error deleting alias:", error);
     return NextResponse.json({ error: "Failed to delete alias" }, { status: 500 });

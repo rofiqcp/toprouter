@@ -43,7 +43,13 @@ const byCategory = (cat) => Object.fromEntries(
 );
 
 export const FREE_PROVIDERS = byCategory("free");
-export const FREE_TIER_PROVIDERS = byCategory("freeTier");
+// Free Tier also surfaces API-key providers that explicitly declare hasFree.
+// Keep category:"free" providers in FREE_PROVIDERS only to avoid duplicate cards.
+export const FREE_TIER_PROVIDERS = Object.fromEntries(
+  REGISTRY
+    .filter((r) => r.category === "freeTier" || (r.hasFree && r.category !== "free"))
+    .map((r) => [r.id, buildProviderEntry(r)])
+);
 
 // Thinking config definitions
 // options: list of selectable modes ("auto" = no override from server)

@@ -22,7 +22,11 @@ const NO_AUTH_PROVIDER_IDS = Object.keys(FREE_PROVIDERS).filter(id => FREE_PROVI
 
 // Providers with per-account live catalogs via /api/providers/[id]/models.
 // Static registry stays as fallback when live fetch fails or is empty.
-const LIVE_CATALOG_PROVIDERS = ["cursor", "cline", "clinepass"];
+const LIVE_CATALOG_PROVIDERS = [
+  "cursor", "cline", "clinepass",
+  "navy", "agnes", "modelscope", "aion", "ibm-watsonx",
+  "nscale", "arcee-ai", "ainative",
+];
 
 // Fetch a provider's account-scoped catalog for every active connection and merge
 // the results. Entries collapse by model id on purpose: two connections of the
@@ -109,13 +113,35 @@ export default function ModelSelectModal({
     }
     return map;
   }, [activeProviders]);
-  const cursorConnectionIds = liveConnectionIdsByProvider.cursor;
-  const clineConnectionIds = liveConnectionIdsByProvider.cline;
-  const clinepassConnectionIds = liveConnectionIdsByProvider.clinepass;
+  const cursorModels = useLiveProviderModels(isOpen, liveConnectionIdsByProvider.cursor, "Cursor");
+  const clineModels = useLiveProviderModels(isOpen, liveConnectionIdsByProvider.cline, "Cline");
+  const clinepassModels = useLiveProviderModels(isOpen, liveConnectionIdsByProvider.clinepass, "ClinePass");
+  const navyModels = useLiveProviderModels(isOpen, liveConnectionIdsByProvider.navy, "NavyAI");
+  const agnesModels = useLiveProviderModels(isOpen, liveConnectionIdsByProvider.agnes, "Agnes AI");
+  const modelscopeModels = useLiveProviderModels(isOpen, liveConnectionIdsByProvider.modelscope, "ModelScope");
+  const aionModels = useLiveProviderModels(isOpen, liveConnectionIdsByProvider.aion, "Aion Labs");
+  const watsonxModels = useLiveProviderModels(isOpen, liveConnectionIdsByProvider["ibm-watsonx"], "IBM watsonx.ai");
+  const nscaleModels = useLiveProviderModels(isOpen, liveConnectionIdsByProvider.nscale, "NScale");
+  const arceeModels = useLiveProviderModels(isOpen, liveConnectionIdsByProvider["arcee-ai"], "Arcee AI");
+  const ainativeModels = useLiveProviderModels(isOpen, liveConnectionIdsByProvider.ainative, "AINative Studio");
 
-  const cursorModels = useLiveProviderModels(isOpen, cursorConnectionIds, "Cursor");
-  const clineModels = useLiveProviderModels(isOpen, clineConnectionIds, "Cline");
-  const clinepassModels = useLiveProviderModels(isOpen, clinepassConnectionIds, "ClinePass");
+  const liveModelsByProvider = useMemo(() => ({
+    cursor: cursorModels,
+    cline: clineModels,
+    clinepass: clinepassModels,
+    navy: navyModels,
+    agnes: agnesModels,
+    modelscope: modelscopeModels,
+    aion: aionModels,
+    "ibm-watsonx": watsonxModels,
+    nscale: nscaleModels,
+    "arcee-ai": arceeModels,
+    ainative: ainativeModels,
+  }), [
+    cursorModels, clineModels, clinepassModels, navyModels, agnesModels,
+    modelscopeModels, aionModels, watsonxModels, nscaleModels, arceeModels,
+    ainativeModels,
+  ]);
 
   const fetchCombos = async () => {
     try {
@@ -242,6 +268,7 @@ export default function ModelSelectModal({
       }
 
       if (providerInfo.passthroughModels) {
+        const liveModels = liveModelsByProvider[providerId] || [];
         const aliasModels = Object.entries(modelAliases)
           .filter(([, fullModel]) => fullModel.startsWith(`${alias}/`))
           .map(([aliasName, fullModel]) => ({
@@ -279,10 +306,11 @@ export default function ModelSelectModal({
           // LLM/null kind: merge hardcoded models (e.g. mimo-free → mimo-auto) with user-added models
           const registeredLlms = customRegisteredModels.filter((m) => !getModelKind(m) || getModelKind(m) === "llm");
           const seen = new Set([...aliasModels, ...registeredLlms].map((m) => m.value));
-          const hardcoded = getModelsByProviderId(providerId)
+          const catalogSource = liveModels.length > 0 ? liveModels : getModelsByProviderId(providerId);
+          const hardcoded = catalogSource
             .filter((m) => !getModelKind(m) || getModelKind(m) === "llm")
-            .map((m) => ({ id: m.id, name: m.name, value: `${alias}/${m.id}`, kind: getModelKind(m) }))
-            .filter((m) => !seen.has(m.value));
+            .map((m) => ({ id: m.id, name: m.name || m.display_name || m.id, value: `${alias}/${m.id}`, kind: getModelKind(m) }))
+            .filter((m) => m.id && !seen.has(m.value));
           combined = [...registeredLlms, ...aliasModels.filter((m) => !registeredLlms.some((registered) => registered.value === m.value)), ...hardcoded];
         }
 
@@ -348,7 +376,7 @@ export default function ModelSelectModal({
           hasModels: mergedModels.length > 0,
         };
       } else {
-        const liveModels = providerId === "cursor" ? cursorModels : providerId === "cline" ? clineModels : providerId === "clinepass" ? clinepassModels : [];
+        const liveModels = liveModelsByProvider[providerId] || [];
         const hardcodedModels = liveModels.length > 0
           ? liveModels
           : getModelsByProviderId(providerId);
@@ -420,7 +448,7 @@ export default function ModelSelectModal({
     });
 
     return groups;
-  }, [filteredActiveProviders, modelAliases, allProviders, providerNodes, customModels, disabledModels, kindFilter, activeProviders, cursorModels, clineModels, clinepassModels]);
+  }, [filteredActiveProviders, modelAliases, allProviders, providerNodes, customModels, disabledModels, kindFilter, activeProviders, liveModelsByProvider]);
 
   // Filter combos by search query (and hide combos when kindFilter is set — combos are LLM-only by design)
   const filteredCombos = useMemo(() => {

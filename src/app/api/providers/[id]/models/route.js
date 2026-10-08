@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getProviderConnectionById } from "@/models";
-import { isOpenAICompatibleProvider, isAnthropicCompatibleProvider } from "@/shared/constants/providers";
+import { AI_PROVIDERS, isOpenAICompatibleProvider, isAnthropicCompatibleProvider } from "@/shared/constants/providers";
 import { GEMINI_CONFIG, ZED_HOSTED_CONFIG } from "@/lib/oauth/constants/oauth";
 import { refreshGoogleToken, refreshCodexToken, updateProviderCredentials } from "@/sse/services/tokenRefresh";
 import { resolveOllamaLocalHost } from "open-sse/config/providers.js";
@@ -13,6 +13,7 @@ import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
 import { resolveCursorModels } from "open-sse/services/cursorModels.js";
 import { resolveZedModels } from "open-sse/shared/zedAuth.js";
 import { resolveClineModels, resolveClinepassModels } from "open-sse/services/clinepassModels.js";
+import { exchangeIbmCloudApiKey, resolveWatsonxBase } from "open-sse/executors/ibm-watsonx.js";
 
 const GEMINI_CLI_MODELS_URL = "https://cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels";
 
@@ -258,6 +259,86 @@ const PROVIDER_MODELS_CONFIG = {
   chutes: createOpenAIModelsConfig("https://llm.chutes.ai/v1/models"),
   nvidia: createOpenAIModelsConfig("https://integrate.api.nvidia.com/v1/models"),
   assemblyai: createOpenAIModelsConfig("https://api.assemblyai.com/v1/models"),
+  requesty: createOpenAIModelsConfig("https://router.requesty.ai/v1/models"),
+  orcarouter: createOpenAIModelsConfig("https://api.orcarouter.ai/v1/models"),
+  sealion: createOpenAIModelsConfig("https://api.sea-lion.ai/v1/models"),
+  nara: createOpenAIModelsConfig("https://router.bynara.id/v1/models"),
+  pollinations: createOpenAIModelsConfig("https://gen.pollinations.ai/v1/models"),
+  anyapi: createOpenAIModelsConfig("https://api.anyapi.ai/v1/models"),
+  unorouter: createOpenAIModelsConfig("https://api.unorouter.com/v1/models"),
+  xkiro: createOpenAIModelsConfig("https://api.xkiro.com/v1/models"),
+  routeway: createOpenAIModelsConfig("https://api.routeway.ai/v1/models"),
+  scaleway: createOpenAIModelsConfig("https://api.scaleway.ai/v1/models"),
+  navy: {
+    ...createOpenAIModelsConfig("https://api.navy/v1/models"),
+    headers: { "Content-Type": "application/json", "User-Agent": "TopRouter/1.0" },
+    parseResponse: (data) => parseOpenAIStyleModels(data)
+      .filter((m) => m?.id && m.premium !== true && !m.required_plan),
+  },
+  agnes: {
+    ...createOpenAIModelsConfig("https://apihub.agnes-ai.com/v1/models"),
+    parseResponse: (data) => {
+      const freeFlash = parseOpenAIStyleModels(data)
+        .filter((m) => typeof m?.id === "string" && /^agnes-.*-flash$/i.test(m.id));
+      return freeFlash.length ? freeFlash : getStaticProviderModels("agnes");
+    },
+  },
+  modelscope: createOpenAIModelsConfig("https://api-inference.modelscope.cn/v1/models"),
+  aion: createOpenAIModelsConfig("https://api.aionlabs.ai/v1/models"),
+  nscale: createOpenAIModelsConfig("https://inference.api.nscale.com/v1/models"),
+  "arcee-ai": {
+    ...createOpenAIModelsConfig("https://api.arcee.ai/api/v1/models"),
+    parseResponse: (data) => {
+      const explicitFree = parseOpenAIStyleModels(data).filter((m) => {
+        const id = String(m?.id || "");
+        const pricing = m?.pricing || {};
+        const zeroPrice = Number(pricing.prompt ?? pricing.input ?? 1) === 0
+          && Number(pricing.completion ?? pricing.output ?? 1) === 0;
+        return id.endsWith(":free") || id.endsWith("-free") || zeroPrice;
+      });
+      return explicitFree.length ? explicitFree : getStaticProviderModels("arcee-ai");
+    },
+  },
+  ainative: createOpenAIModelsConfig("https://api.ainative.studio/api/v1/models"),
+  "ibm-watsonx": {
+    customResolver: async (connection) => {
+      const psd = connection.providerSpecificData || {};
+      if (!psd.projectId) {
+        return { error: "IBM watsonx.ai requires a Project ID", status: 400 };
+      }
+      const proxy = await resolveConnectionProxyConfig(psd);
+      try {
+        const token = await exchangeIbmCloudApiKey(connection.apiKey, proxy);
+        const base = resolveWatsonxBase(psd.region || "us-south");
+        const response = await fetch(
+          `${base}/ml/v1/foundation_model_specs?version=2025-10-25&filters=function_text_chat`,
+          { headers: { Authorization: `Bearer ${token}`, Accept: "application/json" } }
+        );
+        if (!response.ok) {
+          const body = await response.text();
+          return { error: `IBM model catalog returned ${response.status}: ${body.slice(0, 300)}`, status: response.status };
+        }
+        const data = await response.json();
+        const resources = data?.resources || data?.models || [];
+        const models = resources
+          .map((item) => ({
+            id: item.model_id || item.id || item.name,
+            name: item.label || item.name || item.model_id || item.id,
+            contextLength: item.model_limits?.max_sequence_length || item.max_sequence_length,
+          }))
+          .filter((item) => item.id);
+        return {
+          models: models.length ? models : getStaticProviderModels("ibm-watsonx"),
+          ...(models.length ? {} : { warning: "IBM returned no live chat models; using static fallback." }),
+        };
+      } catch (error) {
+        return {
+          models: getStaticProviderModels("ibm-watsonx"),
+          warning: `IBM catalog lookup failed: ${error.message}`,
+        };
+      }
+    },
+  },
   "vercel-ai-gateway": createOpenAIModelsConfig("https://ai-gateway.vercel.sh/v1/models"),
   kimchi: {
     customResolver: async (connection) => {
@@ -513,7 +594,18 @@ const PROVIDER_MODELS_CONFIG = {
 export async function GET(request, { params }) {
   try {
     const { id } = await params;
-    const connection = await getProviderConnectionById(id);
+    let connection = await getProviderConnectionById(id);
+
+    // No-auth providers may not have a persisted connection at all. Allow the
+    // provider id itself to act as a virtual connection for public /models catalogs.
+    if (!connection && AI_PROVIDERS[id]?.noAuth === true) {
+      connection = {
+        id: `virtual-${id}`,
+        provider: id,
+        isActive: true,
+        providerSpecificData: {},
+      };
+    }
 
     if (!connection) {
       return NextResponse.json({ error: "Connection not found" }, { status: 404 });
@@ -595,6 +687,15 @@ export async function GET(request, { params }) {
 
     const config = PROVIDER_MODELS_CONFIG[connection.provider];
     if (!config) {
+      const staticModels = getStaticProviderModels(connection.provider);
+      if (staticModels.length > 0) {
+        return NextResponse.json({
+          provider: connection.provider,
+          connectionId: connection.id,
+          models: staticModels,
+          warning: "Provider has no live /models resolver; using the static TopRouter catalog.",
+        });
+      }
       return NextResponse.json(
         { error: `Provider ${connection.provider} does not support models listing` },
         { status: 400 }
@@ -617,19 +718,20 @@ export async function GET(request, { params }) {
 
     // Get auth token
     const token = connection.providerSpecificData?.copilotToken || connection.accessToken || connection.apiKey;
-    if (!token) {
+    const providerAllowsNoAuth = AI_PROVIDERS[connection.provider]?.noAuth === true;
+    if (!token && !providerAllowsNoAuth) {
       return NextResponse.json({ error: "No valid token found" }, { status: 401 });
     }
 
     // Build request URL
     let url = config.url;
-    if (config.authQuery) {
+    if (config.authQuery && token) {
       url += `?${config.authQuery}=${token}`;
     }
 
     // Build headers
     const headers = { ...config.headers };
-    if (config.authHeader && !config.authQuery) {
+    if (config.authHeader && !config.authQuery && token) {
       headers[config.authHeader] = (config.authPrefix || "") + token;
     }
 
