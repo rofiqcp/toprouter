@@ -5,7 +5,7 @@ import { SignJWT } from "jose";
 import { getProviderConnections } from "../src/lib/db/repos/connectionsRepo.js";
 import { inferCatalogModelKind } from "../src/shared/utils/modelTestResult.js";
 import { modelDb,saveCatalogBatch,saveCatalogTest,deleteCatalog } from "../src/lib/models/modelControl.js";
-import { acquireJob,heartbeat,updateJob,saveJobItem,nextJobItem,finishJobItem,createJob } from "../src/lib/models/modelJobs.js";
+import { acquireJob,heartbeat,updateJob,saveJobItem,saveImportResult,nextJobItem,finishJobItem,createJob } from "../src/lib/models/modelJobs.js";
 import {claimDueMaintenance} from "../src/lib/models/modelMaintenance.js";
 import {createHash} from "node:crypto";
 import {BENCH_PROFILES} from "../src/lib/models/benchmarkMetrics.js";
@@ -69,12 +69,23 @@ async function processItem(job,item){
   // PG adapter normalizes connectionid -> connectionId; SQLite retains lowercase.
   const connectionId=item.connectionId||item.connectionid;
   if(!connectionId)throw Error("Model import item missing connectionId");
-  const data=await local("/api/providers/"+encodeURIComponent(connectionId)+"/models");
+  let data;
+  for(let attempt=0;attempt<3;attempt++){
+   try{data=await local("/api/providers/"+encodeURIComponent(connectionId)+"/models");break;}
+   catch(error){
+    const transient=/HTTP (?:408|429|500|502|503|504)(?:\b|$)/.test(String(error.message||""));
+    if(!transient||attempt===2)throw error;
+    // Metadata discovery is repeatable, but credential 401/403, missing
+    // provider resolvers 404 and bad configuration 400 are never retried.
+    await sleep(400*Math.pow(2,attempt));
+   }
+  }
   const models=Array.isArray(data.models)?data.models:[];
   const count=await saveCatalogBatch(item.provider,models.map(m=>{
    if(typeof m==="string")return {id:m,kind:"llm"};
    return {...m,kind:inferCatalogModelKind(m||{})};
   }));
+  await saveImportResult(item.id,job.id,count,/static|falling back/i.test(data.warning||"")?"fallback":"live");
   return {ok:count>0,count,error:count?"":"Provider returned an empty model catalog"};
  }
  if(job.type==="benchmark-all"){
@@ -147,6 +158,14 @@ async function execute(job){
   if(job.state==="cancelling"){await updateJob(job.id,workerId,{state:"cancelled"});return;}
   if(job.state==="pausing"){await updateJob(job.id,workerId,{state:"paused"});return;}
   await initialize(job);
+  if(job.type==="import-all"){
+   // A crashed metadata-only provider-list request is safe to retry:
+   // catalog UPSERT preserves manual activation and previous test results.
+   // Never perform this replay for paid Test All.
+   const db=await modelDb();
+   await db.run("UPDATE modeljobitems SET state='queued',updatedat=? WHERE jobid=? AND state='running'",
+    [new Date().toISOString(),job.id]);
+  }
   while(true){
    const fresh=await heartbeat(job.id,workerId);
    if(fresh?.state==="cancelling"){await updateJob(job.id,workerId,{state:"cancelled"});return;}
@@ -160,8 +179,21 @@ async function execute(job){
    await db.run("UPDATE modeljobitems SET state='running',updatedat=? WHERE id=? AND state='queued'",
     [new Date().toISOString(),item.id]);
    let result;
+   const attemptStarted=Date.now();
    try{result=await processItem(job,item);}
-   catch(error){result={ok:false,error:String(error.message||error).slice(0,180)};}
+   catch(error){
+    const message=String(error.message||error).slice(0,180);
+    result={ok:false,error:message};
+    // A transport failure/500 is still a performed Test All attempt.
+    // Persist it on modelcatalog so a browser reload cannot show "Not tested".
+    if(job.type==="test-all"&&item.modelid){
+     await saveCatalogTest(item.modelid,{ok:false,latencyMs:Date.now()-attemptStarted,
+      error:"Test transport failed: "+message}).catch(err=>{
+       console.error("[model-worker] Failed to persist test status:",String(err.message).slice(0,100));
+       throw err;
+      });
+    }
+   }
    if(result?.deferred){
     // Paused work becomes queued, but readRunSamples skips completed paid calls
     // after Resume. Cancelled work stays stopped; it is never re-enqueued.

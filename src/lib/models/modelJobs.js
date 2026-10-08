@@ -5,7 +5,8 @@ const parsed=v=>{try{return JSON.parse(v)}catch{return {}}};
 const display=r=>r?{...r,options:parsed(r.options)}:null;
 export async function createJob(type,options={}){
  if(!["import-all","test-all","benchmark-all","clear-imported","deactivate-all","activate-all"].includes(type))throw Error("Unknown job type");
- const safe={maxModels:Math.max(1,Math.min(type==="benchmark-all"?12:10000,Number(options.maxModels)|| (type==="benchmark-all"?1:1000))),
+ const safe={maxModels:type==="import-all"?10000:
+   Math.max(1,Math.min(type==="benchmark-all"?12:10000,Number(options.maxModels)|| (type==="benchmark-all"?1:1000))),
   allowPaid:options.allowPaid===true};
  if(["test-all","benchmark-all"].includes(type)&&!safe.allowPaid)
   throw Error("Paid inference testing requires explicit confirmation");
@@ -52,7 +53,11 @@ export async function createJob(type,options={}){
    [id,type,JSON.stringify(safe),at,at]);
  } catch(error){
   const existing=await db.get("SELECT id FROM modeljobs WHERE type=? AND state IN ('queued','running','paused','pausing','cancelling') LIMIT 1",[type]);
-  if(existing)return {job:await getJob(existing.id),existing:true};
+  if(existing){
+   const priorJob=await getJob(existing.id);
+   if(JSON.stringify(priorJob?.options)===JSON.stringify(safe))return {job:priorJob,existing:true};
+   throw Error("Another active job has different options; wait or cancel before retry");
+  }
   throw error;
  }
  return {job:await getJob(id),existing:false};
@@ -61,12 +66,23 @@ export async function getJob(id,detail=false){
  const db=await modelDb(),row=await db.get("SELECT * FROM modeljobs WHERE id=?",[id]);
  if(!row)return null;
  const job=display(row);
- if(detail)job.items=await db.all("SELECT id,provider,modelid,state,latencyms,httpstatus,error FROM modeljobitems WHERE jobid=? ORDER BY id LIMIT 200",[id]);
+ if(detail)job.items=await db.all("SELECT i.id,i.provider,i.modelid,i.state,i.latencyms,i.httpstatus,i.error,r.modelcount AS importedcount,r.source AS importsource FROM modeljobitems i LEFT JOIN modeljobimportresults r ON r.itemid=i.id WHERE i.jobid=? ORDER BY i.id LIMIT 200",[id]);
+ if(job.type==="import-all"){
+  const aggregate=await db.get("SELECT COALESCE(SUM(modelcount),0) AS total FROM modeljobimportresults WHERE jobid=?",[id]);
+  job.reportedModels=Number(aggregate?.total)||0;
+ }
  return job;
 }
 export async function listJobs(){
  const db=await modelDb();
- return (await db.all("SELECT * FROM modeljobs ORDER BY createdat DESC LIMIT 30")).map(display);
+ const rows=(await db.all("SELECT * FROM modeljobs ORDER BY createdat DESC LIMIT 30")).map(display);
+ const imports=rows.filter(r=>r.type==="import-all");
+ if(imports.length){
+  const counts=await db.all("SELECT jobid,COALESCE(SUM(modelcount),0) AS n FROM modeljobimportresults WHERE jobid IN ("+imports.map(()=>"?").join(",")+") GROUP BY jobid",imports.map(x=>x.id));
+  const lookup=new Map(counts.map(x=>[x.jobid,Number(x.n)||0]));
+  for(const job of imports)job.reportedModels=lookup.get(job.id)||0;
+ }
+ return rows;
 }
 export async function jobAction(id,action){
  const db=await modelDb();
@@ -100,6 +116,12 @@ export async function updateJob(id,owner,fields){
  if(!keys.length)return;
  await db.run("UPDATE modeljobs SET "+keys.map(k=>k+"=?").join(",")+",updatedat=? WHERE id=? AND leaseowner=?",
  [...keys.map(k=>fields[k]),iso(),id,owner]);
+}
+export async function saveImportResult(itemId,jobId,count,source="live"){
+ const db=await modelDb();
+ const safeCount=Math.max(0,Math.min(20000,Number(count)||0));
+ await db.run("INSERT INTO modeljobimportresults(itemid,jobid,modelcount,source,updatedat) VALUES(?,?,?,?,?) ON CONFLICT(itemid) DO UPDATE SET modelcount=excluded.modelcount,source=excluded.source,updatedat=excluded.updatedat",
+  [itemId,jobId,safeCount,source==="fallback"?"fallback":"live",iso()]);
 }
 export async function saveJobItem(jobid,item){
  const db=await modelDb();

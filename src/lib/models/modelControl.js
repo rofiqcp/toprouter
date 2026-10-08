@@ -12,6 +12,8 @@ export async function modelDb(){
       "CREATE UNIQUE INDEX IF NOT EXISTS mj_one_active_type ON modeljobs(type) WHERE state IN ('queued','running','paused','pausing','cancelling')",
       "CREATE TABLE IF NOT EXISTS modeljobitems(id TEXT PRIMARY KEY,jobid TEXT NOT NULL,provider TEXT,modelid TEXT,connectionid TEXT,state TEXT NOT NULL DEFAULT 'queued',latencyms INTEGER,httpstatus INTEGER,error TEXT,updatedat TEXT NOT NULL)",
       "CREATE INDEX IF NOT EXISTS mji_job ON modeljobitems(jobid,state)",
+      "CREATE TABLE IF NOT EXISTS modeljobimportresults(itemid TEXT PRIMARY KEY,jobid TEXT NOT NULL,modelcount INTEGER NOT NULL,source TEXT NOT NULL,updatedat TEXT NOT NULL)",
+      "CREATE INDEX IF NOT EXISTS mjir_job ON modeljobimportresults(jobid)",
       "CREATE TABLE IF NOT EXISTS modelhealth(id TEXT PRIMARY KEY,state TEXT NOT NULL,failures INTEGER NOT NULL,untilms TEXT NOT NULL,probeowner TEXT,probeuntilms TEXT,reason TEXT,updatedat TEXT NOT NULL)"
     ];
     for(const sql of statements)await db.exec(sql);
@@ -92,7 +94,7 @@ export async function saveCatalog({provider,model,kind="llm",name,source="import
 // Existing manual enabled/disabled state and test results are never overwritten.
 export async function saveCatalogBatch(provider,rawModels){
  const db=await modelDb(),unique=new Map();
- for(const m of (Array.isArray(rawModels)?rawModels:[]).slice(0,3000)){
+ for(const m of (Array.isArray(rawModels)?rawModels:[]).slice(0,20000)){
   const model=typeof m==="string"?m:m?.id||m?.model||m?.name;
   if(typeof model!=="string"||!model||model.length>240)continue;
   const kind=typeof m==="object"&&m!==null?String(m.kind||m.type||"llm"):"llm";
@@ -115,7 +117,8 @@ export async function saveCatalogBatch(provider,rawModels){
 export async function saveCatalogTest(id,{ok,latencyMs,status,error}){
  const db=await modelDb();
  await db.run("UPDATE modelcatalog SET lasttest=?,testok=?,latencyms=?,error=? WHERE id=?",
- [now(),ok?1:0,Number.isFinite(latencyMs)?Math.round(latencyMs):null,String(error||"").slice(0,200)||null,id]);
+ [now(),ok?1:0,Number.isFinite(latencyMs)?Math.round(latencyMs):null,
+  String(error||"").replace(/(?:sk-(?:proj-)?[a-zA-Z0-9_-]{12,}|Bearer\s+[a-zA-Z0-9_-]{12,})/ig,"[redacted]").slice(0,200)||null,id]);
 }
 export async function deleteCatalog(mode){
  const db=await modelDb();

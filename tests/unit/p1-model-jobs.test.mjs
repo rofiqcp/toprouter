@@ -135,3 +135,18 @@ test("P1 HTTP 200 SSE error event is counted as failure, not success",async()=>{
  }
  assert.equal((await readHealth(id)).state,"cooldown");
 });
+
+test("P1 Test All persists and redacts provider bearer/API-key error content",async()=>{
+ const id=await saveCatalog({provider:"qa-secret-test",model:"sample"});
+ const fakeBearer="Bearer "+("abc".repeat(8));
+ const fakeKey="sk-proj-"+("def".repeat(8));
+ await saveCatalogTest(id,{ok:false,latencyMs:12,status:503,
+  error:"Provider returned "+fakeBearer+" and "+fakeKey});
+ const x=await modelCatalog({q:"qa-secret-test/sample"});
+ assert.equal(x.total,1);
+ assert.equal(Number(x.models[0].testok),0);
+ assert.ok(x.models[0].lasttest);
+ assert.ok(!x.models[0].error.includes("abcabcabc"));
+ assert.ok(!x.models[0].error.includes("defdefdef"));
+ assert.ok(x.models[0].error.includes("[redacted]"));
+});
