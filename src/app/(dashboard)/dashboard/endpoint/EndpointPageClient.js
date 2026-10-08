@@ -271,7 +271,12 @@ export default function APIPageClient({ machineId }) {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ name: "Default Key" }),
           });
-          if (createRes.ok) existing = await fetchKeys();
+          if (createRes.ok) {
+            const generated = await createRes.json();
+            // Fresh installations must not lose their one-time credential.
+            if (generated.key) setCreatedKey(generated.key);
+            existing = await fetchKeys();
+          }
         } catch { /* fall through to empty render */ }
       }
       setKeys(existing);
@@ -644,6 +649,22 @@ export default function APIPageClient({ machineId }) {
     }
   };
 
+  const handleRotateKey = (key) => {
+    setConfirmState({
+      title: "Rotate API Key",
+      message: "Rotate API key \"" + key.name + "\"? The old key stops working immediately. Existing CLI tools must be updated with the new key. This action cannot be undone.",
+      onConfirm: async () => {
+        setConfirmState(null);
+        const response = await fetch("/api/keys/" + encodeURIComponent(key.id) + "?action=rotate", {
+          method: "POST",
+        });
+        if (!response.ok) return;
+        const result = await response.json();
+        if (result.key) setCreatedKey(result.key);
+        await fetchData();
+      },
+    });
+  };
   const handleDeleteKey = async (id) => {
     setConfirmState({
       title: "Delete API Key",
@@ -1016,25 +1037,29 @@ export default function APIPageClient({ machineId }) {
                   <p className="text-sm font-medium">{key.name}</p>
                   <div className="flex items-center gap-2 mt-1">
                     <code className="text-xs text-text-muted font-mono">
-                      {visibleKeys.has(key.id) ? key.key : maskKey(key.key)}
+                      {key.key ? (visibleKeys.has(key.id) ? key.key : maskKey(key.key))
+                        : (key.maskedKey || "Key stored as secure hash")}
                     </code>
-                    <button
-                      onClick={() => toggleKeyVisibility(key.id)}
-                      className="p-1 hover:bg-black/5 dark:hover:bg-white/5 rounded text-text-muted hover:text-primary transition-all"
-                      title={visibleKeys.has(key.id) ? "Hide key" : "Show key"}
-                    >
-                      <span className="material-symbols-outlined text-[14px]">
-                        {visibleKeys.has(key.id) ? "visibility_off" : "visibility"}
-                      </span>
-                    </button>
-                    <button
-                      onClick={() => copy(key.key, key.id)}
-                      className="p-1 hover:bg-black/5 dark:hover:bg-white/5 rounded text-text-muted hover:text-primary transition-all"
-                    >
-                      <span className="material-symbols-outlined text-[14px]">
-                        {copied === key.id ? "check" : "content_copy"}
-                      </span>
-                    </button>
+                    {key.key && <>
+                      <button
+                        onClick={() => toggleKeyVisibility(key.id)}
+                        className="p-1 hover:bg-black/5 dark:hover:bg-white/5 rounded text-text-muted hover:text-primary transition-all"
+                        title={visibleKeys.has(key.id) ? "Hide key" : "Show key"}
+                      >
+                        <span className="material-symbols-outlined text-[14px]">
+                          {visibleKeys.has(key.id) ? "visibility_off" : "visibility"}
+                        </span>
+                      </button>
+                      <button
+                        onClick={() => copy(key.key, key.id)}
+                        className="p-1 hover:bg-black/5 dark:hover:bg-white/5 rounded text-text-muted hover:text-primary transition-all"
+                      >
+                        <span className="material-symbols-outlined text-[14px]">
+                          {copied === key.id ? "check" : "content_copy"}
+                        </span>
+                      </button>
+                    </>}
+                    {!key.key && <span className="text-xs text-text-muted">One-time key · not retrievable</span>}
                   </div>
                   <p className="text-xs text-text-muted mt-1">
                     Created {new Date(key.createdAt).toLocaleDateString()}
@@ -1044,6 +1069,9 @@ export default function APIPageClient({ machineId }) {
                   )}
                 </div>
                 <div className="flex items-center gap-2">
+                  <button type="button" onClick={() => handleRotateKey(key)}
+                    className="rounded px-2 py-1 text-xs text-primary hover:bg-black/5 dark:hover:bg-white/5"
+                    title="Rotate this key; old credential will be revoked">Rotate</button>
                   <Toggle
                     size="sm"
                     checked={key.isActive ?? true}

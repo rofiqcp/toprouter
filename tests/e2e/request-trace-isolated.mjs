@@ -128,7 +128,7 @@ try {
   assert.equal(info.detail.trace.stages[5].data.content, "synthetic output");
   assert.equal(JSON.stringify(info).includes("sk-proj-aaaaaaaaa"), false);
   tests++;
-  if ((process.env.NEXT_DIST_DIR || "").includes("p1")) {
+  if (/p[12]/.test(process.env.NEXT_DIST_DIR || "")) {
     await expectStatus("/api/usage/performance?hours=24", null, 401);
     const metrics = await expectStatus("/api/usage/performance?hours=24", token, 200);
     assert.match(metrics.headers.get("cache-control"), /no-store/);
@@ -148,7 +148,37 @@ try {
     tests++;
     await expectStatus("/api/usage/performance?hours=24&format=csv", null, 401);
   }
-  console.log("P1_ISOLATED_E2E_PASS checks=" + tests + " / " + tests);
+  if ((process.env.NEXT_DIST_DIR || "").includes("p2")) {
+    const anonymous = await fetch(base + "/api/keys", { cache: "no-store" });
+    assert.equal(anonymous.status, 401);
+    tests++;
+    const created = await fetch(base + "/api/keys", {
+      method: "POST", cache: "no-store",
+      headers: { Cookie: "auth_token=" + token, "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "P2 isolated browser key" }),
+    });
+    assert.equal(created.status, 201);
+    const newKey = await created.json();
+    assert.match(newKey.key, /^sk-tr-[a-zA-Z0-9_-]{43}$/);
+    tests++;
+    const keyListRes = await fetch(base + "/api/keys", { headers: {Cookie: "auth_token=" + token}, cache: "no-store" });
+    assert.equal(keyListRes.status, 200);
+    const keyList = await keyListRes.json();
+    const record = keyList.keys.find(k => k.id === newKey.id);
+    assert.equal(record.key, null);
+    assert.equal(record.legacy, false);
+    assert.ok(!JSON.stringify(keyList).includes(newKey.key));
+    tests++;
+    const rotated = await fetch(base + "/api/keys/" + encodeURIComponent(newKey.id) + "?action=rotate", {
+      method: "POST", headers: { Cookie: "auth_token=" + token }, cache: "no-store",
+    });
+    assert.equal(rotated.status, 200);
+    const rotatedData = await rotated.json();
+    assert.match(rotatedData.key, /^sk-tr-[a-zA-Z0-9_-]{43}$/);
+    assert.notEqual(rotatedData.key, newKey.key);
+    tests++;
+  }
+  console.log("P2_ISOLATED_E2E_PASS checks=" + tests + " / " + tests);
 } catch (error) {
   console.error("P1_ISOLATED_E2E_FAILED", error?.message || error, diagnostics.slice(-900));
   process.exitCode = 1;

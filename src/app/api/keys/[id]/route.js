@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { deleteApiKey, getApiKeyById, updateApiKey } from "@/lib/localDb";
+import { deleteApiKey, getApiKeyById, updateApiKey, rotateApiKey } from "@/lib/localDb";
 
 // GET /api/keys/[id] - Get single key
 export async function GET(request, { params }) {
@@ -54,5 +54,23 @@ export async function DELETE(request, { params }) {
   } catch (error) {
     console.log("Error deleting key:", error);
     return NextResponse.json({ error: "Failed to delete key" }, { status: 500 });
+  }
+}
+
+// POST /api/keys/[id]?action=rotate — explicit operator-controlled
+// rotation. Old key stops working as soon as transaction commits.
+export async function POST(request, { params }) {
+  try {
+    if (new URL(request.url).searchParams.get("action") !== "rotate")
+      return NextResponse.json({ error: "Unknown key action" }, { status: 400 });
+    const { id } = await params;
+    const rotated = await rotateApiKey(id);
+    if (!rotated) return NextResponse.json({ error: "Key not found" }, { status: 404 });
+    return NextResponse.json({ key: rotated.key, id: rotated.id, maskedKey: rotated.maskedKey,
+      warning: "Copy this key now. It will not be displayed again; the old key has been revoked." },
+      { status: 200, headers: { "Cache-Control": "no-store" } });
+  } catch (error) {
+    console.error("[api/keys] key rotation failed", error?.message);
+    return NextResponse.json({ error: "Key rotation failed" }, { status: 500 });
   }
 }

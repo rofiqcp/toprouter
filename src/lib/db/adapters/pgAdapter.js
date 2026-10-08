@@ -53,6 +53,8 @@ const COLUMN_MAP = {
   updatedat: "updatedAt",
   apikey: "apiKey",
   machineid: "machineId",
+  keyhash: "keyHash",
+  keylast4: "keyLast4",
   accesstoken: "accessToken",
   refreshtoken: "refreshToken",
   expiresat: "expiresAt",

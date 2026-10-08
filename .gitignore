@@ -128,3 +128,6 @@ database.json.*
 
 # P1 production-compatible isolated build
 /.next-p1-prod/
+
+/.next-p2-prod/
+/.p2-backups/

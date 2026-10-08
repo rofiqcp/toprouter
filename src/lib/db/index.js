@@ -29,7 +29,7 @@ export {
 
 // API keys
 export {
-  getApiKeys, getApiKeyById, createApiKey, updateApiKey, deleteApiKey, validateApiKey,
+  getApiKeys, getApiKeyById, createApiKey, updateApiKey, rotateApiKey, deleteApiKey, validateApiKey,
   validateOAuthAccessToken, validateStaticApiKey,
 } from "./repos/apiKeysRepo.js";
 
