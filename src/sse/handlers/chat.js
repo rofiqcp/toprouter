@@ -27,6 +27,7 @@ import { getProjectIdForConnection } from "open-sse/services/projectId.js";
 import { stripModelContextMarker } from "open-sse/utils/modelMarkers.js";
 import { saveRequestDetail } from "@/lib/usageDb.js";
 import { traceSnapshot } from "@/lib/observability/trace.js";
+import { createRetryBudget, beginAttempt, isBudgetExhausted, budgetResponse, recordOutcome } from "../services/intelligentRouting.js";
 
 /**
  * Handle chat completion request
@@ -99,7 +100,8 @@ export async function handleChat(request, clientRawRequest = null) {
   // One parent trace represents the original client request. It is passed
   // out-of-band, never added to the model payload dispatched to providers.
   const routeGroup = { parentTraceId: "group_" + randomUUID(), comboName: modelStr,
-    strategy: "direct", counter: 0 };
+    strategy: "direct", counter: 0, retryBudget: createRetryBudget(),
+    routingEvents: [] };
   // Check if model is a combo (has multiple models with fallback)
   const comboModels = await getComboModels(modelStr);
   if (comboModels) {
@@ -143,7 +145,9 @@ export async function handleChat(request, clientRawRequest = null) {
       log,
       comboName: modelStr,
       comboStrategy,
-      comboStickyLimit
+      comboStickyLimit,
+      retryBudget: routeGroup.retryBudget,
+      routingGroup: routeGroup,
     });
   }
 
@@ -162,7 +166,9 @@ export async function handleChat(request, clientRawRequest = null) {
       ),
       log,
       comboName: modelStr,
-      comboStrategy: getActiveAdapterStrategy(requiredCapabilities, settings)
+      comboStrategy: getActiveAdapterStrategy(requiredCapabilities, settings),
+      retryBudget: routeGroup.retryBudget,
+      routingGroup: routeGroup,
     });
   }
 
@@ -192,7 +198,8 @@ function saveEarlyChatFailure({ provider = "unknown", model, body, status, error
  */
 async function handleSingleModelChat(body, modelStr, clientRawRequest = null, request = null, apiKey = null, routeGroup = null) {
   if (!routeGroup) routeGroup = { parentTraceId: "group_" + randomUUID(),
-    comboName: modelStr, strategy: "direct", counter: 0 };
+    comboName: modelStr, strategy: "direct", counter: 0, retryBudget: createRetryBudget(),
+    routingEvents: [] };
   const requestStartedAt = Date.now();
   const modelInfo = await getModelInfo(modelStr);
 
@@ -242,7 +249,9 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
         log,
         comboName: modelStr,
         comboStrategy,
-        comboStickyLimit
+        comboStickyLimit,
+        retryBudget: routeGroup.retryBudget,
+        routingGroup: routeGroup,
       });
     }
     log.warn("CHAT", "Invalid model format", { model: modelStr });
@@ -270,7 +279,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
   let lastStatus = null;
 
   while (true) {
-    const credentials = await getProviderCredentials(provider, excludeConnectionIds, model);
+    const credentials = await getProviderCredentials(provider, excludeConnectionIds, model, { routingAudit: routeGroup });
 
     // All accounts unavailable
     if (!credentials || credentials.allRateLimited) {
@@ -328,6 +337,10 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       }
     }
 
+    // Enforce the original-request total provider attempt budget, not a per-model
+    // retry count. Shadow defaults to nonblocking for existing client behavior.
+    const attempt = beginAttempt(routeGroup.retryBudget);
+    if (!attempt.allowed) return budgetResponse(routeGroup.retryBudget);
     // Use shared chatCore
     const chatSettings = await getSettings();
     const providerThinking = (chatSettings.providerThinking || {})[provider] || null;
@@ -367,6 +380,13 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
           testStatus: "active"
         });
       },
+      onRoutingFailed: ({ status }) => recordOutcome({
+        provider, model, connectionId: credentials.connectionId, status: status || 504,
+        latencyMs: Date.now() - requestStartedAt,
+      }),
+      onRoutingComplete: ({ latencyMs, ttftMs }) => recordOutcome({
+        provider, model, connectionId: credentials.connectionId, status: 200, latencyMs, ttftMs,
+      }),
       onRequestSuccess: async () => {
         await clearAccountError(credentials.connectionId, credentials, model);
         // "Consecutive" strikes: a success clears the breaker for this pair.
@@ -374,7 +394,17 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       }
     });
 
-    if (result.success) return result.response;
+    if (result.success) {
+      // Streaming outcomes are recorded at true stream completion, not at HTTP
+      // 200 headers. Non-streaming responses are complete at this point.
+      if (!(result.response.headers.get("content-type") || "").includes("text/event-stream")) {
+        recordOutcome({provider,model,connectionId:credentials.connectionId,status:200,
+          latencyMs:Date.now()-requestStartedAt});
+      }
+      return result.response;
+    }
+    recordOutcome({provider,model,connectionId:credentials.connectionId,status:result.status||result.response?.status||502,
+      latencyMs:Date.now()-requestStartedAt});
 
     // Antigravity 409/429: refresh live quota to get exact resetAt before locking
     let quotaResetMs = null;
@@ -398,6 +428,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       excludeConnectionIds.add(credentials.connectionId);
       lastError = result.error;
       lastStatus = result.status;
+      if (isBudgetExhausted(routeGroup.retryBudget)) return budgetResponse(routeGroup.retryBudget);
       continue;
     }
 

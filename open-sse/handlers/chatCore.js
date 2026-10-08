@@ -60,7 +60,7 @@ export function stripContinuityFields(body) {
   return body;
 }
 
-export async function handleChatCore({ body, modelInfo, credentials, log, onCredentialsRefreshed, onRequestSuccess, onDisconnect, clientRawRequest, connectionId, userAgent, apiKey, ccFilterNaming, rtkEnabled, headroomEnabled, headroomUrl, headroomCompressUserMessages, headroomTimeoutMs, cavemanEnabled, cavemanLevel, ponytailEnabled, ponytailLevel, pxpipeEnabled, pxpipeMinChars, pxpipeTimeoutMs, pxpipeTransform, onPxpipeEvent, sourceFormatOverride, providerThinking, routeGroup }) {
+export async function handleChatCore({ body, modelInfo, credentials, log, onCredentialsRefreshed, onRequestSuccess, onDisconnect, clientRawRequest, connectionId, userAgent, apiKey, ccFilterNaming, rtkEnabled, headroomEnabled, headroomUrl, headroomCompressUserMessages, headroomTimeoutMs, cavemanEnabled, cavemanLevel, ponytailEnabled, ponytailLevel, pxpipeEnabled, pxpipeMinChars, pxpipeTimeoutMs, pxpipeTransform, onPxpipeEvent, sourceFormatOverride, providerThinking, routeGroup, onRoutingComplete, onRoutingFailed }) {
   const { provider, model } = modelInfo;
   const requestStartTime = Date.now();
   const traceId = "tr_" + randomUUID();
@@ -379,7 +379,11 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     sourceFormat, targetFormat, streaming: stream,
     metadata: { traceId, routeGroup: routeAttempt, passthrough,
       requestedModel: clientRawRequest?.body?.model || body.model, upstreamModel,
-      events: [] },
+      events: [], routingDecisions: routeGroup?.routingEvents?.slice(-20) || [],
+      retryBudget: routeGroup?.retryBudget ? {
+        max: routeGroup.retryBudget.max, used: routeGroup.retryBudget.used,
+        enforced: routeGroup.retryBudget.enforced, exceeded: routeGroup.retryBudget.exceeded
+      } : null },
   };
 
   // Execute request
@@ -513,7 +517,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   }
 
   const sharedCtx = { provider, model, body, stream, translatedBody, finalBody,
-    requestStartTime, connectionId, apiKey, clientRawRequest, onRequestSuccess,
+    requestStartTime, connectionId, apiKey, clientRawRequest, onRequestSuccess, onRoutingComplete, onRoutingFailed,
     traceId, traceContext: { ...traceContext, upstreamStatus: providerResponse.status },
     pxpipe: pxpipeSummary, reqTag, log };
   const appendLog = (extra) => appendRequestLog({ model, provider, connectionId, ...extra }).catch(() => { });

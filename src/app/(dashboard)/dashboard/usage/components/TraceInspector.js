@@ -127,6 +127,25 @@ export default function TraceInspector({ trace }) {
         </div>
       </div>
 
+      {(trace.metadata?.routingDecisions?.length > 0 || trace.metadata?.retryBudget) && (
+        <div className="rounded-xl border border-black/10 p-3 dark:border-white/10">
+          <div className="mb-2 text-sm font-semibold text-text-main">P2.1 · Intelligent Routing Decisions</div>
+          {trace.metadata?.retryBudget && <p className="mb-2 text-xs text-text-muted">
+            Provider attempts: {trace.metadata.retryBudget.used}/{trace.metadata.retryBudget.max} ·
+            {trace.metadata.retryBudget.enforced ? " Enforced" : " Shadow"} ·
+            {trace.metadata.retryBudget.exceeded ? " Limit exceeded" : " Within budget"}
+          </p>}
+          {(trace.metadata?.routingDecisions || []).map((decision,index) => (
+            <div key={index} className="mb-2 rounded-lg bg-black/[0.03] p-2 text-xs text-text-muted dark:bg-white/[0.04]">
+              <span className="font-semibold text-text-main">{decision.type} · {decision.mode} · {decision.decision || "score comparison"}</span>
+              <div className="mt-1 break-all">
+                Baseline: {decision.baseline} · Suggested: {decision.recommended} · Selected: {decision.selected}
+              </div>
+              <div className="mt-1">Account/model scores and P95 are available in this trace metadata.</div>
+            </div>
+          ))}
+        </div>
+      )}
       {Array.isArray(trace.metadata?.events) && trace.metadata.events.length > 0 && (
         <div className="rounded-xl border border-black/10 p-3 dark:border-white/10">
           <div className="mb-3 text-sm font-semibold text-text-main">Upstream attempt timeline</div>

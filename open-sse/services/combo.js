@@ -3,6 +3,7 @@
  */
 
 import { checkFallbackError, formatRetryAfter } from "./accountFallback.js";
+import { isBudgetExhausted, budgetResponse, rankComboModels, smartMode } from "../../src/sse/services/intelligentRouting.js";
 import { unavailableResponse } from "../utils/error.js";
 import { getCapabilitiesForModel } from "../providers/capabilities.js";
 import { extractTextContent } from "../translator/formats/gemini.js";
@@ -277,7 +278,7 @@ export function getComboModelsFromData(modelStr, combosData) {
  * @param {number|string} [options.comboStickyLimit=1] - Requests per combo model before switching
  * @returns {Promise<Response>}
  */
-export async function handleComboChat({ body, models, handleSingleModel, log, comboName, comboStrategy, comboStickyLimit = 1, autoSwitch = true }) {
+export async function handleComboChat({ body, models, handleSingleModel, log, comboName, comboStrategy, comboStickyLimit = 1, autoSwitch = true, retryBudget = null, routingGroup = null }) {
   // Apply rotation strategy if enabled
   let rotatedModels = getRotatedModels(models, comboName, comboStrategy, comboStickyLimit);
 
@@ -293,17 +294,41 @@ export async function handleComboChat({ body, models, handleSingleModel, log, co
     }
   }
   
+  // Only reorder fallback combos in opt-in active mode. Never reorder fusion
+  // panels or round-robin, which have separately configured selection semantics.
+  if (comboStrategy === "fallback" && rotatedModels.length > 1) {
+    const ranked=rankComboModels(rotatedModels);
+    if (routingGroup && ranked.enoughData) {
+      if (!Array.isArray(routingGroup.routingEvents)) routingGroup.routingEvents=[];
+      if (routingGroup.routingEvents.length<20) routingGroup.routingEvents.push({
+        type:"combo",mode:smartMode(),baseline:ranked.baseline,
+        recommended:ranked.recommended,selected:smartMode()==="active"?ranked.recommended:ranked.baseline,
+        scores:ranked.scores.slice(0,12),
+      });
+    }
+    if (ranked.enoughData && ranked.recommended !== ranked.baseline) {
+      log.info("ROUTING", "P2.1 combo "+smartMode()+" baseline="+ranked.baseline+
+        " suggested="+ranked.recommended);
+      if (smartMode()==="active") {
+        rotatedModels=autoSwitch ? reorderByCapabilities(ranked.ordered,detectRequiredCapabilities(body)) : ranked.ordered;
+      }
+    }
+  }
+
   let lastError = null;
   let earliestRetryAfter = null;
   let lastStatus = null;
 
   for (let i = 0; i < rotatedModels.length; i++) {
+    if (isBudgetExhausted(retryBudget)) return budgetResponse(retryBudget);
     const modelStr = rotatedModels[i];
     log.info("COMBO", `Trying model ${i + 1}/${rotatedModels.length}: ${modelStr}`);
 
     try {
       const result = await handleSingleModel(body, modelStr);
       
+      if (result.headers.get("X-TopRouter-Retry-Budget-Exhausted") === "1")
+        return result;
       // Success (2xx) - return response
       if (result.ok) {
         log.info("COMBO", `Model ${modelStr} succeeded`);

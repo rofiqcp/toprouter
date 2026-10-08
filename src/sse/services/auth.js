@@ -5,6 +5,7 @@ import { MAX_RATE_LIMIT_COOLDOWN_MS } from "open-sse/config/errorConfig.js";
 import { resolveProviderId, AI_PROVIDERS } from "@/shared/constants/providers.js";
 import { getAntigravityQuotaCache } from "./antigravityQuota.js";
 import * as log from "../utils/logger.js";
+import { chooseRoutingAccount, warmHistoricalRoutingHealth } from "./intelligentRouting.js";
 
 // Mutex to prevent race conditions during account selection
 let selectionMutex = Promise.resolve();
@@ -197,6 +198,37 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
       connection = availableConnections[0];
     }
 
+    // P2.1 evaluates available candidates without altering legacy routing unless
+    // an operator explicitly enables active selection.
+    if (availableConnections.length > 1 && !preferredConnectionId) {
+      // One-time bounded hydration must not delay the client's first request.
+      warmHistoricalRoutingHealth().catch(() => {});
+      const decision = chooseRoutingAccount({
+        provider: providerId, model, connections: availableConnections, legacy: connection,
+      });
+      if (decision.recommended !== connection.id) {
+        log.info("ROUTING", "P2.1 " + decision.mode + " " + providerId + "/" + (model || "any") +
+          " baseline=" + String(connection.id).slice(0,8) +
+          " recommended=" + String(decision.recommended).slice(0,8) +
+          " reason=" + decision.decision);
+      }
+      if (options?.routingAudit) {
+        const sanitized = decision.snapshots.slice(0,8).map(x=>({
+          accountTag: String(x.accountId).slice(0,8),
+          samples:x.sampleCount,score:x.score,circuit:x.circuit,
+          latencyP95:x.latencyP95,ttftP95:x.ttftP95,
+        }));
+        const audit=options.routingAudit;
+        if (!Array.isArray(audit.routingEvents)) audit.routingEvents=[];
+        if (audit.routingEvents.length<20) audit.routingEvents.push({
+          type:"account",provider:providerId,model,mode:decision.mode,
+          decision:decision.decision,baseline:String(decision.baseline).slice(0,8),
+          recommended:String(decision.recommended).slice(0,8),
+          selected:String(decision.selected?.id).slice(0,8),candidates:sanitized,
+        });
+      }
+      connection = decision.selected;
+    }
     const resolvedProxy = await resolveConnectionProxyConfig(connection.providerSpecificData || {});
 
     return {
