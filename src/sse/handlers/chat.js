@@ -1,4 +1,5 @@
 import "open-sse/index.js";
+import { randomUUID } from "node:crypto";
 
 import {
   getProviderCredentials,
@@ -95,6 +96,10 @@ export async function handleChat(request, clientRawRequest = null) {
 
   const requiredCapabilities = detectRequiredCapabilities(body);
 
+  // One parent trace represents the original client request. It is passed
+  // out-of-band, never added to the model payload dispatched to providers.
+  const routeGroup = { parentTraceId: "group_" + randomUUID(), comboName: modelStr,
+    strategy: "direct", counter: 0 };
   // Check if model is a combo (has multiple models with fallback)
   const comboModels = await getComboModels(modelStr);
   if (comboModels) {
@@ -102,6 +107,7 @@ export async function handleChat(request, clientRawRequest = null) {
     const comboStrategies = settings.comboStrategies || {};
     const comboSpecificStrategy = comboStrategies[modelStr]?.fallbackStrategy;
     const comboStrategy = comboSpecificStrategy || settings.comboStrategy || "fallback";
+    routeGroup.strategy = comboStrategy;
     const augmentedModels = augmentModelsWithCapacityAdapter(comboModels, requiredCapabilities, settings);
     const adapterAdded = augmentedModels.filter((m) => !comboModels.includes(m));
 
@@ -116,7 +122,7 @@ export async function handleChat(request, clientRawRequest = null) {
             const { tools, tool_choice, ...cleanBody } = clientRawRequest.body || {};
             cleanRawReq = { ...clientRawRequest, body: cleanBody };
           }
-          return handleSingleModelChat(b, m, cleanRawReq, request, apiKey);
+          return handleSingleModelChat(b, m, cleanRawReq, request, apiKey, routeGroup);
         },
         log,
         comboName: modelStr,
@@ -131,7 +137,7 @@ export async function handleChat(request, clientRawRequest = null) {
       body,
       models: augmentedModels,
       handleSingleModel: withCapacityAdapterStripping(
-        (b, m) => handleSingleModelChat(b, m, clientRawRequest, request, apiKey),
+        (b, m) => handleSingleModelChat(b, m, clientRawRequest, request, apiKey, routeGroup),
         adapterAdded
       ),
       log,
@@ -151,7 +157,7 @@ export async function handleChat(request, clientRawRequest = null) {
       body,
       models: soloAugmented,
       handleSingleModel: withCapacityAdapterStripping(
-        (b, m) => handleSingleModelChat(b, m, clientRawRequest, request, apiKey),
+        (b, m) => handleSingleModelChat(b, m, clientRawRequest, request, apiKey, routeGroup),
         adapterAdded
       ),
       log,
@@ -160,10 +166,10 @@ export async function handleChat(request, clientRawRequest = null) {
     });
   }
 
-  return handleSingleModelChat(body, modelStr, clientRawRequest, request, apiKey);
+  return handleSingleModelChat(body, modelStr, clientRawRequest, request, apiKey, routeGroup);
 }
 
-function saveEarlyChatFailure({ provider = "unknown", model, body, status, error, startedAt }) {
+function saveEarlyChatFailure({ provider = "unknown", model, body, status, error, startedAt, routeGroup }) {
   saveRequestDetail({
     provider,
     model: model || body?.model || "unknown",
@@ -174,6 +180,9 @@ function saveEarlyChatFailure({ provider = "unknown", model, body, status, error
     providerRequest: null,
     providerResponse: null,
     response: { error, status, thinking: null },
+    routeGroup: routeGroup ? { parentTraceId: routeGroup.parentTraceId,
+      comboName: routeGroup.comboName, strategy: routeGroup.strategy,
+      attemptIndex: ++routeGroup.counter } : undefined,
     status: "error",
   }).catch(() => {});
 }
@@ -181,7 +190,9 @@ function saveEarlyChatFailure({ provider = "unknown", model, body, status, error
 /**
  * Handle single model chat request
  */
-async function handleSingleModelChat(body, modelStr, clientRawRequest = null, request = null, apiKey = null) {
+async function handleSingleModelChat(body, modelStr, clientRawRequest = null, request = null, apiKey = null, routeGroup = null) {
+  if (!routeGroup) routeGroup = { parentTraceId: "group_" + randomUUID(),
+    comboName: modelStr, strategy: "direct", counter: 0 };
   const requestStartedAt = Date.now();
   const modelInfo = await getModelInfo(modelStr);
 
@@ -194,6 +205,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       const comboStrategies = chatSettings.comboStrategies || {};
       const comboSpecificStrategy = comboStrategies[modelStr]?.fallbackStrategy;
       const comboStrategy = comboSpecificStrategy || chatSettings.comboStrategy || "fallback";
+      routeGroup.strategy = comboStrategy;
       const requiredCapabilities = detectRequiredCapabilities(body);
       const augmentedModels = augmentModelsWithCapacityAdapter(comboModels, requiredCapabilities, chatSettings);
       const adapterAdded = augmentedModels.filter((m) => !comboModels.includes(m));
@@ -209,7 +221,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
               const { tools, tool_choice, ...cleanBody } = clientRawRequest.body || {};
               cleanRawReq = { ...clientRawRequest, body: cleanBody };
             }
-            return handleSingleModelChat(b, m, cleanRawReq, request, apiKey);
+            return handleSingleModelChat(b, m, cleanRawReq, request, apiKey, routeGroup);
           },
           log,
           comboName: modelStr,
@@ -224,7 +236,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
         body,
         models: augmentedModels,
         handleSingleModel: withCapacityAdapterStripping(
-          (b, m) => handleSingleModelChat(b, m, clientRawRequest, request, apiKey),
+          (b, m) => handleSingleModelChat(b, m, clientRawRequest, request, apiKey, routeGroup),
           adapterAdded
         ),
         log,
@@ -240,6 +252,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       status: HTTP_STATUS.BAD_REQUEST,
       error: "Invalid model format",
       startedAt: requestStartedAt,
+      routeGroup,
     });
     return errorResponse(HTTP_STATUS.BAD_REQUEST, "Invalid model format");
   }
@@ -272,6 +285,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
           status,
           error: `[${provider}/${model}] ${errorMsg}`,
           startedAt: requestStartedAt,
+          routeGroup,
         });
         return unavailableResponse(status, `[${provider}/${model}] ${errorMsg}`, credentials.retryAfter, credentials.retryAfterHuman);
       }
@@ -284,6 +298,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
           status: HTTP_STATUS.NOT_FOUND,
           error: `No active credentials for provider: ${provider}`,
           startedAt: requestStartedAt,
+          routeGroup,
         });
         return errorResponse(HTTP_STATUS.NOT_FOUND, `No active credentials for provider: ${provider}`);
       }
@@ -295,6 +310,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
         status: lastStatus || HTTP_STATUS.SERVICE_UNAVAILABLE,
         error: lastError || "All accounts unavailable",
         startedAt: requestStartedAt,
+        routeGroup,
       });
       return errorResponse(lastStatus || HTTP_STATUS.SERVICE_UNAVAILABLE, lastError || "All accounts unavailable");
     }
@@ -316,6 +332,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
     const chatSettings = await getSettings();
     const providerThinking = (chatSettings.providerThinking || {})[provider] || null;
     const result = await handleChatCore({
+      routeGroup,
       body: { ...body, model: `${provider}/${model}` },
       modelInfo: { provider, model },
       credentials: refreshedCredentials,

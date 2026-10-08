@@ -127,6 +127,19 @@ export default function TraceInspector({ trace }) {
         </div>
       </div>
 
+      {Array.isArray(trace.metadata?.events) && trace.metadata.events.length > 0 && (
+        <div className="rounded-xl border border-black/10 p-3 dark:border-white/10">
+          <div className="mb-3 text-sm font-semibold text-text-main">Upstream attempt timeline</div>
+          <div className="space-y-2">
+            {trace.metadata.events.slice(0, 50).map((event, index) => (
+              <div key={index} className="flex flex-wrap items-center justify-between gap-2 text-xs text-text-muted">
+                <span className="font-medium text-text-main">{index + 1}. {event.kind || "request"}</span>
+                <span>HTTP {event.status ?? "—"} · +{event.afterMs ?? "—"}ms</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
       <ConversationPreview trace={trace} />
 
       <div className="flex flex-wrap items-center gap-2">

@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback, useRef } from "react";
+import { useSearchParams } from "next/navigation";
 import Card from "@/shared/components/Card";
 import Button from "@/shared/components/Button";
 import Drawer from "@/shared/components/Drawer";
@@ -101,6 +102,8 @@ function getInputTokens(tokens) {
 }
 
 export default function RequestDetailsTab() {
+  const searchParams = useSearchParams();
+  const initialId = searchParams.get("traceId") || "";
   const [details, setDetails] = useState([]);
   const [pagination, setPagination] = useState({
     page: 1,
@@ -121,7 +124,7 @@ export default function RequestDetailsTab() {
     provider: "",
     status: "",
     model: "",
-    id: "",
+    id: initialId,
     startDate: "",
     endDate: ""
   });
@@ -469,6 +472,13 @@ export default function RequestDetailsTab() {
                 <span className="text-text-muted">ID:</span>{" "}
                 <span className="break-all font-mono text-text-main">{selectedDetail.id}</span>
               </div>
+              {selectedDetail.routeGroup?.parentTraceId && (
+                <div className="sm:col-span-2 rounded-lg border border-primary/20 bg-primary/5 p-2">
+                  <div className="text-xs text-text-muted">Parent trace · Attempt {selectedDetail.routeGroup.attemptIndex}</div>
+                  <div className="break-all font-mono text-xs text-text-main">{selectedDetail.routeGroup.parentTraceId}</div>
+                  <div className="mt-1 text-xs text-text-muted">{selectedDetail.routeGroup.comboName} · {selectedDetail.routeGroup.strategy}</div>
+                </div>
+              )}
               <div>
                 <span className="text-text-muted">Timestamp:</span>{" "}
                 <span className="text-text-main">{new Date(selectedDetail.timestamp).toLocaleString()}</span>

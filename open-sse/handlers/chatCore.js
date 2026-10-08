@@ -60,10 +60,16 @@ export function stripContinuityFields(body) {
   return body;
 }
 
-export async function handleChatCore({ body, modelInfo, credentials, log, onCredentialsRefreshed, onRequestSuccess, onDisconnect, clientRawRequest, connectionId, userAgent, apiKey, ccFilterNaming, rtkEnabled, headroomEnabled, headroomUrl, headroomCompressUserMessages, headroomTimeoutMs, cavemanEnabled, cavemanLevel, ponytailEnabled, ponytailLevel, pxpipeEnabled, pxpipeMinChars, pxpipeTimeoutMs, pxpipeTransform, onPxpipeEvent, sourceFormatOverride, providerThinking }) {
+export async function handleChatCore({ body, modelInfo, credentials, log, onCredentialsRefreshed, onRequestSuccess, onDisconnect, clientRawRequest, connectionId, userAgent, apiKey, ccFilterNaming, rtkEnabled, headroomEnabled, headroomUrl, headroomCompressUserMessages, headroomTimeoutMs, cavemanEnabled, cavemanLevel, ponytailEnabled, ponytailLevel, pxpipeEnabled, pxpipeMinChars, pxpipeTimeoutMs, pxpipeTransform, onPxpipeEvent, sourceFormatOverride, providerThinking, routeGroup }) {
   const { provider, model } = modelInfo;
   const requestStartTime = Date.now();
   const traceId = "tr_" + randomUUID();
+  const routeAttempt = routeGroup ? {
+    parentTraceId: routeGroup.parentTraceId,
+    comboName: routeGroup.comboName,
+    strategy: routeGroup.strategy,
+    attemptIndex: ++routeGroup.counter,
+  } : null;
   // Stable per-session color so all lines of one CLI conversation share a tag
   const sessionSeed = (() => {
     try {
@@ -371,7 +377,9 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     normalizedRequest: normalizedSnapshot,
     translatedRequest: translatedSnapshot,
     sourceFormat, targetFormat, streaming: stream,
-    metadata: { traceId, passthrough, requestedModel: clientRawRequest?.body?.model || body.model, upstreamModel },
+    metadata: { traceId, routeGroup: routeAttempt, passthrough,
+      requestedModel: clientRawRequest?.body?.model || body.model, upstreamModel,
+      events: [] },
   };
 
   // Execute request
@@ -392,6 +400,8 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
       proxyOptions,
     });
     providerResponse = result.response;
+    traceContext.metadata.events.push({ kind: "upstream", status: providerResponse.status,
+      afterMs: Date.now() - requestStartTime });
     providerUrl = result.url;
     providerHeaders = result.headers;
     finalBody = result.transformedBody;
@@ -460,6 +470,8 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
             log,
             proxyOptions,
           });
+          traceContext.metadata.events.push({ kind: "refresh_retry",
+            status: retryResult.response.status, afterMs: Date.now() - requestStartTime });
           if (retryResult.response.ok) {
             providerResponse = retryResult.response;
             providerUrl = retryResult.url;

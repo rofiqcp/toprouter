@@ -14,9 +14,10 @@ import { spawn } from "node:child_process";
 
 const root = process.cwd();
 const dir = mkdtempSync(join(tmpdir(), "toprouter-p0-isolated-"));
-const port = 20130;
+const port = 21800 + Math.floor(Math.random() * 1000);
 const base = "http://127.0.0.1:" + port;
 let child;
+let diagnostics = "";
 let tests = 0;
 async function expectStatus(path, cookie, expected) {
   const res = await fetch(base + path, {
@@ -77,6 +78,8 @@ try {
     providerRequest: { model: "example-provider-model" },
     providerResponse: { choices: [{ message: { content: "synthetic output" } }] },
     response: { content: "synthetic output" },
+    routeGroup: { parentTraceId: "group_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", comboName: "test-combo",
+      strategy: "fallback", attemptIndex: 1 },
     trace, tokens: { prompt_tokens: 5, completion_tokens: 3 }, latency: { ttft: 11, total: 25 },
   });
   let persisted = null;
@@ -99,7 +102,6 @@ try {
     cwd: root, env: { ...process.env, NEXT_DIST_DIR: process.env.NEXT_DIST_DIR || ".next-p0-check" },
     stdio: ["ignore", "pipe", "pipe"],
   });
-  let diagnostics = "";
   for (const stream of [child.stdout, child.stderr]) {
     stream.on("data", data => { diagnostics = (diagnostics + String(data)).slice(-4000); });
   }
@@ -126,9 +128,29 @@ try {
   assert.equal(info.detail.trace.stages[5].data.content, "synthetic output");
   assert.equal(JSON.stringify(info).includes("sk-proj-aaaaaaaaa"), false);
   tests++;
-  console.log("P0_ISOLATED_E2E_PASS checks=" + tests + " / " + tests);
+  if ((process.env.NEXT_DIST_DIR || "").includes("p1")) {
+    await expectStatus("/api/usage/performance?hours=24", null, 401);
+    const metrics = await expectStatus("/api/usage/performance?hours=24", token, 200);
+    assert.match(metrics.headers.get("cache-control"), /no-store/);
+    const stats = await metrics.json();
+    assert.ok(stats.providers.some(p => p.key === "synthetic" && p.success === 1));
+    assert.ok(stats.groups.some(g => g.comboName === "test-combo" && g.attemptCount === 1));
+    assert.ok(!JSON.stringify(stats).includes("synthetic input"));
+    assert.ok(!JSON.stringify(stats).includes("synthetic output"));
+    tests++;
+    const csv = await expectStatus("/api/usage/performance?hours=24&format=csv", token, 200);
+    assert.match(csv.headers.get("content-type"), /text\/csv/);
+    const csvText = await csv.text();
+    assert.match(csvText, /synthetic/);
+    assert.ok(!csvText.includes("synthetic input"));
+    assert.ok(!csvText.includes("synthetic output"));
+    assert.ok(!csvText.includes("sk-proj-"));
+    tests++;
+    await expectStatus("/api/usage/performance?hours=24&format=csv", null, 401);
+  }
+  console.log("P1_ISOLATED_E2E_PASS checks=" + tests + " / " + tests);
 } catch (error) {
-  console.error("P0_ISOLATED_E2E_FAILED", error?.message || error);
+  console.error("P1_ISOLATED_E2E_FAILED", error?.message || error, diagnostics.slice(-900));
   process.exitCode = 1;
 } finally {
   if (child && child.exitCode === null) {

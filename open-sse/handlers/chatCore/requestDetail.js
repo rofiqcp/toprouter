@@ -78,6 +78,7 @@ export function buildRequestDetail(base, overrides = {}) {
     providerResponse: base.providerResponse || null,
     response: base.response || {},
     pxpipe: base.pxpipe || undefined,
+    routeGroup: base.traceContext?.metadata?.routeGroup || base.routeGroup || undefined,
     trace: process.env.ENABLE_TRACE_INSPECTION === "true" ? buildRequestTrace({
       ...(base.traceContext || {}),
       provider: base.provider,

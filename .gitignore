@@ -125,3 +125,6 @@ database.json.*
 
 # Isolated production-compatible P0 build
 /.next-p0-prod/
+
+# P1 production-compatible isolated build
+/.next-p1-prod/
