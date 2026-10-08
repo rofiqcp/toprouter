@@ -7,6 +7,48 @@ import { isBudgetExhausted, budgetResponse, rankComboModels, smartMode } from ".
 import { unavailableResponse } from "../utils/error.js";
 import { getCapabilitiesForModel } from "../providers/capabilities.js";
 import { extractTextContent } from "../translator/formats/gemini.js";
+import {readHealth,recordHealth,claimProbe,cooldownPolicy as normalPolicy} from "../../src/lib/models/modelControl.js";
+import {randomUUID} from "node:crypto";
+async function availableModels(models,policy){
+ if(!normalPolicy(policy).enabled)return {models,skipped:[],earliest:0};
+ const keep=[],skipped=[];
+ let earliest=0;
+ for(const model of models){
+  const state=await readHealth(model);
+  if(state.state==="cooldown" && Number(state.untilms)>Date.now()){
+   skipped.push(model);
+   if(!earliest || Number(state.untilms)<earliest)earliest=Number(state.untilms);
+   continue;
+  }
+  if(state.state==="probe"){
+   if(!await claimProbe(model,randomUUID())){skipped.push(model);continue;}
+  }
+  keep.push(model);
+ }
+ return {models:keep,skipped,earliest};
+}
+async function noteModel(model,result,policy){
+ if(!normalPolicy(policy).enabled)return;
+ try{await recordHealth(model,result,normalPolicy(policy));}
+ catch(e){console.warn("[Combo health] unable to update model state:",e?.message);}
+}
+
+// Do not call a successful upstream HTTP header a completed SSE response.
+// Forward each byte unchanged, recording success only once the stream ends.
+function markStreamOnCompletion(result,model,policy){
+ if(!normalPolicy(policy).enabled)return result;
+ const type=result.headers.get("content-type")||"";
+ if(!type.includes("text/event-stream")||!result.body){
+   void noteModel(model,{ok:true},policy);
+   return result;
+ }
+ const stream=result.body.pipeThrough(new TransformStream({
+  transform(chunk,controller){controller.enqueue(chunk);},
+  flush(){void noteModel(model,{ok:true},policy);}
+ }));
+ return new Response(stream,{status:result.status,statusText:result.statusText,headers:result.headers});
+}
+
 
 // Hard capabilities = input modalities; missing one drops request data (e.g. image
 // stripped). Must be prioritized. Soft (e.g. search) only degrades a feature.
@@ -278,7 +320,7 @@ export function getComboModelsFromData(modelStr, combosData) {
  * @param {number|string} [options.comboStickyLimit=1] - Requests per combo model before switching
  * @returns {Promise<Response>}
  */
-export async function handleComboChat({ body, models, handleSingleModel, log, comboName, comboStrategy, comboStickyLimit = 1, autoSwitch = true, retryBudget = null, routingGroup = null }) {
+export async function handleComboChat({ body, models, handleSingleModel, log, comboName, comboStrategy, comboStickyLimit = 1, autoSwitch = true, retryBudget = null, routingGroup = null, cooldownPolicy = null }) {
   // Apply rotation strategy if enabled
   let rotatedModels = getRotatedModels(models, comboName, comboStrategy, comboStickyLimit);
 
@@ -315,6 +357,17 @@ export async function handleComboChat({ body, models, handleSingleModel, log, co
     }
   }
 
+  const gated=await availableModels(rotatedModels,cooldownPolicy);
+  if(gated.skipped.length && routingGroup){
+    routingGroup.routingEvents ||= [];
+    routingGroup.routingEvents.push({type:"model-cooldown",skipped:gated.skipped.slice(0,15)});
+  }
+  rotatedModels=gated.models;
+  if(!rotatedModels.length){
+    const seconds=Math.max(1,Math.ceil((gated.earliest-Date.now())/1000))||1;
+    return new Response(JSON.stringify({error:{message:"All Combo models cooling down",retryAfterSeconds:seconds}}),
+      {status:503,headers:{"Content-Type":"application/json","Retry-After":String(seconds)}});
+  }
   let lastError = null;
   let earliestRetryAfter = null;
   let lastStatus = null;
@@ -331,8 +384,9 @@ export async function handleComboChat({ body, models, handleSingleModel, log, co
         return result;
       // Success (2xx) - return response
       if (result.ok) {
+        const tracked=markStreamOnCompletion(result,modelStr,cooldownPolicy);
         log.info("COMBO", `Model ${modelStr} succeeded`);
-        return result;
+        return tracked;
       }
 
       // Extract error info from response
@@ -358,6 +412,7 @@ export async function handleComboChat({ body, models, handleSingleModel, log, co
 
       // Check if should fallback to next model
       const { shouldFallback, cooldownMs } = checkFallbackError(result.status, errorText);
+      if(shouldFallback)await noteModel(modelStr,{ok:false,status:result.status,reason:errorText},cooldownPolicy);
 
       if (!shouldFallback) {
         log.warn("COMBO", `Model ${modelStr} failed (no fallback)`, { status: result.status });
@@ -367,7 +422,7 @@ export async function handleComboChat({ body, models, handleSingleModel, log, co
       // For transient errors (503/502/504), wait for cooldown before falling through
       // so a briefly-overloaded provider gets a chance to recover rather than being
       // skipped immediately (fixes: combo falls through on transient 503)
-      if (cooldownMs && cooldownMs > 0 && cooldownMs <= 5000 &&
+      if (!normalPolicy(cooldownPolicy).enabled && cooldownMs && cooldownMs > 0 && cooldownMs <= 5000 &&
           (result.status === 503 || result.status === 502 || result.status === 504)) {
         log.info("COMBO", `Model ${modelStr} transient ${result.status}, waiting ${cooldownMs}ms before next`);
         await new Promise(r => setTimeout(r, cooldownMs));
@@ -378,8 +433,11 @@ export async function handleComboChat({ body, models, handleSingleModel, log, co
       if (!lastStatus) lastStatus = result.status;
       log.warn("COMBO", `Model ${modelStr} failed, trying next`, { status: result.status });
     } catch (error) {
+      // A client-initiated cancellation is not evidence that a provider failed.
+      if(error?.name==="AbortError") throw error;
       // Catch unexpected exceptions to ensure fallback continues
       lastError = error.message || String(error);
+      await noteModel(modelStr,{ok:false,status:503,reason:"timeout"},cooldownPolicy);
       if (!lastStatus) lastStatus = 500;
       log.warn("COMBO", `Model ${modelStr} threw error, trying next`, { error: lastError });
     }
@@ -569,8 +627,9 @@ function collectPanel(calls, { minPanel, stragglerGraceMs, panelHardTimeoutMs })
  * @param {Object} [options.tuning] - Override FUSION_DEFAULTS (minPanel, grace, timeout)
  * @returns {Promise<Response>}
  */
-export async function handleFusionChat({ body, models, handleSingleModel, log, comboName, judgeModel, tuning }) {
-  const panel = Array.isArray(models) ? models.filter(Boolean) : [];
+export async function handleFusionChat({ body, models, handleSingleModel, log, comboName, judgeModel, tuning, cooldownPolicy = null }) {
+  const gated = await availableModels(Array.isArray(models) ? models.filter(Boolean) : [],cooldownPolicy);
+  const panel = gated.models;
   if (panel.length === 0) {
     return new Response(
       JSON.stringify({ error: { message: "Fusion combo has no models" } }),
@@ -620,6 +679,7 @@ export async function handleFusionChat({ body, models, handleSingleModel, log, c
       const json = await res.clone().json();
       const text = extractPanelText(json);
       if (text) {
+        await noteModel(model,{ok:true},cooldownPolicy);
         answers.push({ model, text });
         log.info("FUSION", `Panel ${model} ok (${text.length} chars)`);
       } else {

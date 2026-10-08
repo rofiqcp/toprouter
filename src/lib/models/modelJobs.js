@@ -1,0 +1,88 @@
+import { randomUUID } from "node:crypto";
+import { modelDb } from "./modelControl.js";
+const iso=()=>new Date().toISOString();
+const parsed=v=>{try{return JSON.parse(v)}catch{return {}}};
+const display=r=>r?{...r,options:parsed(r.options)}:null;
+export async function createJob(type,options={}){
+ if(!["import-all","test-all","clear-imported","deactivate-all","activate-all"].includes(type))throw Error("Unknown job type");
+ const db=await modelDb();
+ // Only one mutation job at a time. Delete/Import/Test must never race
+ // and resurrect rows or test a catalog while it is being deleted.
+ const prior=await db.get("SELECT id,type FROM modeljobs WHERE state IN ('queued','running','paused','pausing','cancelling') ORDER BY createdat LIMIT 1");
+ if(prior){
+  if(prior.type===type)return {job:await getJob(prior.id),existing:true};
+  throw Error("Another model job is already active; wait or cancel it first");
+ }
+ const safe={maxModels:Math.max(1,Math.min(10000,Number(options.maxModels)||1000)),
+  allowPaid:options.allowPaid===true};
+ if(type==="test-all"&&!safe.allowPaid)throw Error("Testing may spend provider credits; explicit paid-test confirmation required");
+ const id=randomUUID(),at=iso();
+ try {
+  await db.run("INSERT INTO modeljobs(id,type,state,options,createdat,updatedat) VALUES(?,?,'queued',?,?,?)",
+   [id,type,JSON.stringify(safe),at,at]);
+ } catch(error){
+  const existing=await db.get("SELECT id FROM modeljobs WHERE type=? AND state IN ('queued','running','paused','pausing','cancelling') LIMIT 1",[type]);
+  if(existing)return {job:await getJob(existing.id),existing:true};
+  throw error;
+ }
+ return {job:await getJob(id),existing:false};
+}
+export async function getJob(id,detail=false){
+ const db=await modelDb(),row=await db.get("SELECT * FROM modeljobs WHERE id=?",[id]);
+ if(!row)return null;
+ const job=display(row);
+ if(detail)job.items=await db.all("SELECT id,provider,modelid,state,latencyms,httpstatus,error FROM modeljobitems WHERE jobid=? ORDER BY id LIMIT 200",[id]);
+ return job;
+}
+export async function listJobs(){
+ const db=await modelDb();
+ return (await db.all("SELECT * FROM modeljobs ORDER BY createdat DESC LIMIT 30")).map(display);
+}
+export async function jobAction(id,action){
+ const db=await modelDb();
+ const m={cancel:{state:"cancelling",allowed:["queued","running","paused","pausing"]},
+  pause:{state:"pausing",allowed:["queued","running"]},
+  resume:{state:"queued",allowed:["paused"]}}[action];
+ if(!m)throw Error("unsupported job action");
+ await db.run("UPDATE modeljobs SET state=?,updatedat=? WHERE id=? AND state IN ("+m.allowed.map(()=>"?").join(",")+")",
+ [m.state,iso(),id,...m.allowed]);
+ return getJob(id);
+}
+export async function acquireJob(owner){
+ const db=await modelDb(),t=Date.now(),now=iso();
+ const candidates=await db.all("SELECT id FROM modeljobs WHERE state='queued' OR (state IN ('running','pausing','cancelling') AND (leaseuntil IS NULL OR leaseuntil < ?)) ORDER BY createdat LIMIT 10",[String(t)]);
+ for(const r of candidates){
+  const claimed=await db.run("UPDATE modeljobs SET state=CASE WHEN state IN ('pausing','cancelling') THEN state ELSE 'running' END,leaseowner=?,leaseuntil=?,updatedat=? WHERE id=? AND (state='queued' OR (state IN ('running','pausing','cancelling') AND (leaseuntil IS NULL OR leaseuntil < ?)))",
+ [owner,String(t+120000),now,r.id,String(t)]);
+  if(claimed.changes===1)return getJob(r.id);
+ }
+ return null;
+}
+export async function heartbeat(id,owner){
+ const db=await modelDb();
+ await db.run("UPDATE modeljobs SET leaseuntil=?,updatedat=? WHERE id=? AND leaseowner=?",
+ [String(Date.now()+120000),iso(),id,owner]);
+ return getJob(id);
+}
+export async function updateJob(id,owner,fields){
+ const db=await modelDb(),allow=new Set(["state","total","completed","passed","failed","skipped","error"]);
+ const keys=Object.keys(fields).filter(k=>allow.has(k));
+ if(!keys.length)return;
+ await db.run("UPDATE modeljobs SET "+keys.map(k=>k+"=?").join(",")+",updatedat=? WHERE id=? AND leaseowner=?",
+ [...keys.map(k=>fields[k]),iso(),id,owner]);
+}
+export async function saveJobItem(jobid,item){
+ const db=await modelDb();
+ await db.run("INSERT INTO modeljobitems(id,jobid,provider,modelid,connectionid,state,updatedat) VALUES(?,?,?,?,?,'queued',?) ON CONFLICT(id) DO NOTHING",
+ [String(jobid+":"+item.id).slice(0,500),jobid,item.provider||null,item.modelid||null,item.connectionid||null,iso()]);
+}
+export async function nextJobItem(jobid){
+ const db=await modelDb();
+ return db.get("SELECT * FROM modeljobitems WHERE jobid=? AND state='queued' ORDER BY id LIMIT 1",[jobid]);
+}
+export async function finishJobItem(id,{ok,latencyMs,status,error}={}){
+ const db=await modelDb();
+ await db.run("UPDATE modeljobitems SET state=?,latencyms=?,httpstatus=?,error=?,updatedat=? WHERE id=?",
+ [ok?"success":"failed",Number.isFinite(latencyMs)?Math.round(latencyMs):null,status||null,
+ String(error||"").replace(/(?:sk-|Bearer\s+)[\w-]{12,}/ig,"[redacted]").slice(0,220)||null,iso(),id]);
+}

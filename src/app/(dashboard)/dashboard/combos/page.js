@@ -9,6 +9,7 @@ import { Card, Button, Modal, Input, CardSkeleton, ModelSelectModal, ConfirmModa
 import { useCopyToClipboard } from "@/shared/hooks/useCopyToClipboard";
 import { useModelCaps } from "@/shared/hooks/useModelCaps";
 import { isOpenAICompatibleProvider, isAnthropicCompatibleProvider } from "@/shared/constants/providers";
+import CooldownSettings from "./CooldownSettings";
 
 // Validate combo name: only a-z, A-Z, 0-9, -, _
 const VALID_NAME_REGEX = /^[a-zA-Z0-9_.\-]+$/;
@@ -57,10 +58,10 @@ export default function CombosPage() {
   const { copied, copy } = useCopyToClipboard();
 
   useEffect(() => {
-    fetchData();
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+    queueMicrotask(() => fetchData());
+  }, []);
 
-  const fetchData = async () => {
+  async function fetchData() {
     try {
       const [combosRes, providersRes, settingsRes] = await Promise.all([
         fetch("/api/combos"),
@@ -88,7 +89,7 @@ export default function CombosPage() {
     } finally {
       setLoading(false);
     }
-  };
+  }
 
   const handleSetCapacityAdapter = async (next) => {
     setCapacityAdapter(next);
@@ -244,6 +245,9 @@ export default function CombosPage() {
           ))}
         </div>
       )}
+
+      {/* Shared automatic model cooldown, not tied to a single Combo. */}
+      <CooldownSettings />
 
       {/* Capacity Adapter */}
       <CapacityAdapterSection
@@ -690,7 +694,7 @@ function ComboFormModal({ isOpen, combo, onClose, onSave, activeProviders, kindF
   };
 
   useEffect(() => {
-    if (isOpen) fetchModalData();
+    if (isOpen) queueMicrotask(() => fetchModalData());
   }, [isOpen]);
 
   const validateName = (value) => {

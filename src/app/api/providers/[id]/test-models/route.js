@@ -1,3 +1,4 @@
+import {modelAdminAuth,modelMutationAllowed,privateHeaders} from "@/lib/models/modelAuth";
 import { NextResponse } from "next/server";
 import { getProviderConnectionById } from "@/lib/localDb";
 import { getProviderModels, PROVIDER_ID_TO_ALIAS } from "open-sse/config/providerModels.js";
@@ -11,6 +12,9 @@ import { pingModelByKind } from "@/app/api/models/test/ping";
  * Actual requests go through the internal endpoint that matches each model kind.
  */
 export async function POST(request, { params }) {
+ if(!modelMutationAllowed(request))return NextResponse.json({error:"Cross-site model test blocked"},{status:403,headers:privateHeaders});
+ const access=await modelAdminAuth();
+ if(!access.allowed)return NextResponse.json({error:"Dashboard login required"},{status:access.status,headers:privateHeaders});
   try {
     const { id } = await params;
     const connection = await getProviderConnectionById(id);

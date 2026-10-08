@@ -1,0 +1,129 @@
+// TopRouter durable sequential model worker. Run as a single separate PM2 process:
+// node --import ./src/backend/register.mjs scripts/model-worker.mjs
+import { randomUUID } from "node:crypto";
+import { SignJWT } from "jose";
+import { getProviderConnections } from "../src/lib/db/repos/connectionsRepo.js";
+import { inferCatalogModelKind } from "../src/shared/utils/modelTestResult.js";
+import { modelDb,saveCatalogBatch,saveCatalogTest,deleteCatalog } from "../src/lib/models/modelControl.js";
+import { acquireJob,heartbeat,updateJob,saveJobItem,nextJobItem,finishJobItem } from "../src/lib/models/modelJobs.js";
+
+const workerId="model-worker-"+randomUUID();
+const BASE=process.env.TOPROUTER_WORKER_BASE_URL||"http://127.0.0.1:20128";
+if(!/^http:\/\/(?:127\.0\.0\.1|localhost):\d{2,5}$/.test(BASE)) {
+ throw new Error("Worker base URL must be a numeric port on loopback");
+}
+const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+async function cookie(){
+ if(!process.env.JWT_SECRET)throw Error("Worker JWT_SECRET not set");
+ const signed=await new SignJWT({authenticated:true,modelWorker:true})
+  .setProtectedHeader({alg:"HS256"}).setIssuedAt().setExpirationTime("5m")
+  .sign(new TextEncoder().encode(process.env.JWT_SECRET));
+ return "auth_token="+signed;
+}
+async function local(path,method="GET",payload=null){
+ const response=await fetch(BASE+path,{method,headers:{"Cookie":await cookie(),
+  ...(payload?{"Content-Type":"application/json"}:{})},body:payload?JSON.stringify(payload):undefined,
+  signal:AbortSignal.timeout(method==="POST"?40000:17000),cache:"no-store"});
+ const data=await response.json().catch(()=>({}));
+ if(!response.ok)throw Error("Local gateway "+path.split("?")[0]+" HTTP "+response.status);
+ return data;
+}
+async function initialize(job){
+ if(job.total>0)return;
+ const options=job.options||{},limit=options.maxModels||1000,db=await modelDb();
+ let list=[];
+ if(job.type==="import-all"){
+  const conns=(await getProviderConnections()).filter(c=>c.isActive!==false);
+  for(const c of conns){
+   // Each account can advertise a different subset of models; SQL upsert
+   // deduplicates the resulting provider/model catalog.
+   list.push({id:c.id,provider:c.provider,connectionid:c.id});
+  }
+ } else if(job.type==="test-all"){
+  list=await db.all("SELECT id AS modelid,provider FROM modelcatalog WHERE enabled=1 AND kind='llm' ORDER BY provider,model LIMIT ?",[limit]);
+ } else {
+  list=[{id:job.type,provider:"catalog"}];
+ }
+ list=list.slice(0,limit);
+ for(const item of list)await saveJobItem(job.id,{...item,id:item.id||item.modelid});
+ await updateJob(job.id,workerId,{total:list.length});
+}
+async function processItem(job,item){
+ if(["clear-imported","deactivate-all","activate-all"].includes(job.type)){
+  await deleteCatalog(job.type);
+  return {ok:true};
+ }
+ if(job.type==="import-all"){
+  // PG adapter normalizes connectionid -> connectionId; SQLite retains lowercase.
+  const connectionId=item.connectionId||item.connectionid;
+  if(!connectionId)throw Error("Model import item missing connectionId");
+  const data=await local("/api/providers/"+encodeURIComponent(connectionId)+"/models");
+  const models=Array.isArray(data.models)?data.models:[];
+  const count=await saveCatalogBatch(item.provider,models.map(m=>{
+   if(typeof m==="string")return {id:m,kind:"llm"};
+   return {...m,kind:inferCatalogModelKind(m||{})};
+  }));
+  return {ok:count>0,count,error:count?"":"Provider returned an empty model catalog"};
+ }
+ if(job.type==="test-all"){
+  const started=Date.now();
+  const data=await local("/api/models/test","POST",{model:item.modelid,kind:"llm"});
+  const latencyMs=Number(data.latencyMs)||Date.now()-started;
+  await saveCatalogTest(item.modelid,{...data,latencyMs});
+  return {ok:data.ok===true,latencyMs,status:data.status,
+    error:data.ok?null:String(data.error||"No valid response").slice(0,150)};
+ }
+ throw Error("Unknown operation");
+}
+async function execute(job){
+ try{
+  if(job.state==="cancelling"){await updateJob(job.id,workerId,{state:"cancelled"});return;}
+  if(job.state==="pausing"){await updateJob(job.id,workerId,{state:"paused"});return;}
+  await initialize(job);
+  while(true){
+   const fresh=await heartbeat(job.id,workerId);
+   if(fresh?.state==="cancelling"){await updateJob(job.id,workerId,{state:"cancelled"});return;}
+   if(fresh?.state==="pausing"){await updateJob(job.id,workerId,{state:"paused"});return;}
+   if(fresh?.leaseowner!==workerId)return;
+   const item=await nextJobItem(job.id);
+   if(!item)break;
+   // Each item starts in 'running' before network I/O. If the worker dies after
+   // dispatching paid inference, we will not silently repeat a billed request.
+   const db=await modelDb();
+   await db.run("UPDATE modeljobitems SET state='running',updatedat=? WHERE id=? AND state='queued'",
+    [new Date().toISOString(),item.id]);
+   let result;
+   try{result=await processItem(job,item);}
+   catch(error){result={ok:false,error:String(error.message||error).slice(0,180)};}
+   await finishJobItem(item.id,result);
+   const totals=await db.get("SELECT COUNT(*) AS total,SUM(CASE WHEN state='success' THEN 1 ELSE 0 END) AS passed,SUM(CASE WHEN state='failed' THEN 1 ELSE 0 END) AS failed FROM modeljobitems WHERE jobid=?",[job.id]);
+   await updateJob(job.id,workerId,{completed:Number(totals.passed||0)+Number(totals.failed||0),
+    passed:Number(totals.passed||0),failed:Number(totals.failed||0)});
+   await sleep(job.type==="test-all"?500:200);
+  }
+  const db=await modelDb();
+  const remaining=await db.get("SELECT COUNT(*) AS total FROM modeljobitems WHERE jobid=? AND state='running'",[job.id]);
+  // A dispatched call interrupted by a crash is uncertain, not re-tried.
+  if(Number(remaining.total)>0) {
+   await db.run("UPDATE modeljobitems SET state='failed',error='Interrupted while in flight; manual retry required',updatedat=? WHERE jobid=? AND state='running'",[new Date().toISOString(),job.id]);
+  }
+  const counts=await db.get("SELECT COUNT(*) AS total,SUM(CASE WHEN state='success' THEN 1 ELSE 0 END) AS passed,SUM(CASE WHEN state='failed' THEN 1 ELSE 0 END) AS failed FROM modeljobitems WHERE jobid=?",[job.id]);
+  await updateJob(job.id,workerId,{state:Number(counts.failed||0)?"completed_with_errors":"completed",
+   total:Number(counts.total||0),completed:Number(counts.total||0),
+   passed:Number(counts.passed||0),failed:Number(counts.failed||0)});
+ }catch(error){
+  console.error("[model-worker] Job",job.id,"failed:",String(error.message||error).slice(0,180));
+  await updateJob(job.id,workerId,{state:"failed",error:String(error.message||error).slice(0,180)}).catch(()=>{});
+ }
+}
+async function main(){
+ console.log("[model-worker] Starting",workerId.slice(0,21));
+ await modelDb();
+ while(true){
+  try{
+   const job=await acquireJob(workerId);
+   if(job)await execute(job);else await sleep(2000);
+  }catch(error){console.error("[model-worker]",String(error.message||error).slice(0,180));await sleep(5000);}
+ }
+}
+main().catch(error=>{console.error("[model-worker] fatal",error);process.exit(1);});

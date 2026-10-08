@@ -1,0 +1,116 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {modelDb,cooldownPolicy,readHealth,recordHealth,claimProbe,saveCatalog,modelCatalog,saveCatalogTest,deleteCatalog} from "../../src/lib/models/modelControl.js";
+import {createJob,getJob,listJobs,jobAction,acquireJob,heartbeat,updateJob,saveJobItem,nextJobItem,finishJobItem} from "../../src/lib/models/modelJobs.js";
+import {handleComboChat} from "../../open-sse/services/combo.js";
+const policy=cooldownPolicy({enabled:true,durationSeconds:5,threshold:2});
+const log={info(){},warn(){}};
+test("P1 model catalog deduplicates provider+model and retains status",async()=>{
+ const db=await modelDb();assert.ok(db);
+ const id=await saveCatalog({provider:"qa",model:"alfa",name:"Alpha"});
+ await saveCatalog({provider:"qa",model:"alfa",name:"Alpha Reloaded"});
+ await saveCatalogTest(id,{ok:true,latencyMs:123});
+ const data=await modelCatalog({q:"alfa"});
+ assert.equal(data.total,1);assert.equal(data.models[0].latencyms,123);
+});
+test("P1 two transient failures open cooldown; only one half-open probe is leased",async()=>{
+ const id="qa/circuit";
+ await recordHealth(id,{ok:false,status:503},policy);
+ assert.equal((await readHealth(id)).state,"healthy");
+ await recordHealth(id,{ok:false,status:503},policy);
+ const hot=await readHealth(id);assert.equal(hot.state,"cooldown");
+ const db=await modelDb();
+ await db.run("UPDATE modelhealth SET untilms=? WHERE id=?",["1",id]);
+ const observed=await readHealth(id);assert.equal(observed.state,"probe");
+ const results=await Promise.all([claimProbe(id,"A"),claimProbe(id,"B"),claimProbe(id,"C")]);
+ assert.equal(results.filter(Boolean).length,1);
+ await recordHealth(id,{ok:true},policy);
+ assert.equal((await readHealth(id)).state,"healthy");
+});
+test("P1 client errors and abort do not quarantine otherwise healthy models",async()=>{
+ const id="qa/unchanged";
+ for(let i=0;i<4;i++)await recordHealth(id,{ok:false,status:400},policy);
+ assert.equal((await readHealth(id)).state,"healthy");
+});
+test("P1 combo bypasses cooled-down model and tries healthy candidate",async()=>{
+ const id="qa/blocked";
+ await recordHealth(id,{ok:false,status:503},policy);
+ await recordHealth(id,{ok:false,status:503},policy);
+ const called=[];
+ const res=await handleComboChat({body:{messages:[{role:"user",content:"hello"}]},
+  models:["qa/blocked","qa/healthy"],comboName:"qaCombo",comboStrategy:"fallback",
+  autoSwitch:false,log,cooldownPolicy:policy,
+  handleSingleModel:async(_,m)=>{called.push(m);return new Response(JSON.stringify({choices:[{message:{content:"OK"}}]}),{status:200})}});
+ assert.equal(res.status,200);
+ assert.deepEqual(called,["qa/healthy"]);
+});
+test("P1 background job survives beyond caller; persisted item is not replayed",async()=>{
+ const {job}=await createJob("import-all",{maxModels:7});
+ let claim=await acquireJob("qa-worker-A");
+ assert.equal(claim.id,job.id);
+ await saveJobItem(job.id,{id:"qa",provider:"qa",connectionid:"synthetic"});
+ const item=await nextJobItem(job.id);assert.ok(item);
+ await finishJobItem(item.id,{ok:true,latencyMs:14});
+ assert.equal(await nextJobItem(job.id),undefined);
+ await updateJob(job.id,"qa-worker-A",{state:"completed",total:1,completed:1,passed:1});
+ assert.equal((await getJob(job.id)).state,"completed");
+ assert.ok((await listJobs()).some(j=>j.id===job.id));
+ await deleteCatalog("deactivate-all");
+ assert.equal((await modelCatalog({q:"alfa"})).models[0].enabled,0);
+ await deleteCatalog("activate-all");
+ assert.equal((await modelCatalog({q:"alfa"})).models[0].enabled,1);
+ await deleteCatalog("clear-imported");
+});
+test("P1 Test All requires explicit paid probe authorization",async()=>{
+ await assert.rejects(()=>createJob("test-all",{maxModels:10}),/confirmation/);
+});
+
+
+test("P1 concurrent failures increment shared counter atomically",async()=>{
+ const id="qa/parallel";
+ const policy=cooldownPolicy({enabled:true,durationSeconds:9,threshold:3});
+ await Promise.all(Array.from({length:12},()=>recordHealth(id,{ok:false,status:503},policy)));
+ const health=await readHealth(id);
+ assert.equal(Number(health.failures),12);
+ assert.equal(health.state,"cooldown");
+});
+test("P1 streaming 200 records success only after stream flush",async()=>{
+ const id="qa/streaming";
+ await recordHealth(id,{ok:false,status:503},policy);
+ const res=await handleComboChat({
+   body:{messages:[{role:"user",content:"hi"}]},models:[id],
+   comboName:"streamingQA",comboStrategy:"fallback",autoSwitch:false,log,
+   cooldownPolicy:policy,
+   handleSingleModel:async()=>new Response(new ReadableStream({
+     start(controller){controller.enqueue(new TextEncoder().encode("data: hello\\n\\n"));controller.close();}
+   }),{status:200,headers:{"content-type":"text/event-stream"}})
+ });
+ assert.equal(res.status,200);
+ await res.text();
+ for(let i=0;i<15;i++){
+   if((await readHealth(id)).failures===0)break;
+   await new Promise(resolve=>setTimeout(resolve,20));
+ }
+ assert.equal(Number((await readHealth(id)).failures),0);
+});
+
+import {modelMutationAllowed} from "../../src/lib/models/requestPolicy.js";
+
+test("P1 rejects cross-origin model-job mutation but accepts same origin",()=>{
+ const make=(site,origin)=>({url:"https://ai.otomasi.app/api/model-jobs",
+  headers:new Headers({"sec-fetch-site":site,"origin":origin})});
+ assert.equal(modelMutationAllowed(make("cross-site","https://other.invalid")),false);
+ assert.equal(modelMutationAllowed(make("same-origin","https://ai.otomasi.app")),true);
+ assert.equal(modelMutationAllowed(make("same-origin","https://other.invalid")),false);
+});
+
+test("P1 All Models latency and test-status sorting works",async()=>{
+ const a=await saveCatalog({provider:"rank-test",model:"slow"});
+ const b=await saveCatalog({provider:"rank-test",model:"fast"});
+ await saveCatalogTest(a,{ok:false,latencyMs:999});
+ await saveCatalogTest(b,{ok:true,latencyMs:20});
+ const fast=await modelCatalog({provider:"rank-test",sort:"latency"});
+ assert.deepEqual(fast.models.map(x=>x.id),[b,a]);
+ const healthy=await modelCatalog({provider:"rank-test",sort:"status"});
+ assert.deepEqual(healthy.models.map(x=>x.id),[b,a]);
+});

@@ -1,0 +1,105 @@
+"use client";
+import {useCallback,useEffect,useState} from "react";
+export default function AllModelsPage(){
+ const [models,setModels]=useState([]),[total,setTotal]=useState(0);
+ const [jobs,setJobs]=useState([]),[query,setQuery]=useState("");
+ const [offset,setOffset]=useState(0),[busy,setBusy]=useState(""),[error,setError]=useState("");
+ const [sort,setSort]=useState("provider"),[maxModels,setMaxModels]=useState(100);
+ const load=useCallback(async()=>{
+  try{
+   const params=new URLSearchParams({q:query,sort,limit:"100",offset:String(offset)});
+   const [m,j]=await Promise.all([fetch("/api/all-models?"+params,{cache:"no-store"}),fetch("/api/model-jobs",{cache:"no-store"})]);
+   if(!m.ok||!j.ok)throw Error("Cannot load catalog and job status");
+   const md=await m.json(),jd=await j.json();
+   setModels(md.models||[]);setTotal(md.total||0);setJobs(jd.jobs||[]);
+  }catch(e){setError(e.message)}},[query,offset,sort]);
+ useEffect(()=>{queueMicrotask(load);const t=setInterval(load,3500);return()=>clearInterval(t)},[load]);
+ async function action(type){
+  const messages={
+   "import-all":"Import models from every active provider? This does not publish them on the public endpoint.",
+   "test-all":"Test ALL models one by one? This sends paid inference requests and may consume provider credits.",
+   "clear-imported":"Delete imported catalog rows? Native models, providers and API keys are retained.",
+   "deactivate-all":"Deactivate all All Models catalog rows? Provider accounts are retained.",
+   "activate-all":"Reactivate all catalog entries (does not change provider accounts)?"
+  };
+  if(!window.confirm(messages[type]))return;
+  setBusy(type);setError("");
+  try{const r=await fetch("/api/model-jobs",{method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({type,options:{maxModels,allowPaid:type==="test-all"}})});
+   const d=await r.json();if(!r.ok)throw Error(d.error||"Could not queue job");await load();
+  }catch(e){setError(e.message)}finally{setBusy("")}
+ }
+ async function changeJob(id,operation){
+  const r=await fetch("/api/model-jobs/"+encodeURIComponent(id),{method:"POST",headers:{"Content-Type":"application/json"},
+   body:JSON.stringify({action:operation})});
+  if(!r.ok)setError("Unable to "+operation+" job");else await load();
+ }
+ return <main className="flex min-w-0 flex-col gap-5">
+  <header><h1 className="text-xl font-semibold">All Models <span className="text-sm font-normal text-text-muted">({total})</span></h1>
+   <p className="text-sm text-text-muted">All providers in one catalog. Import and Test All keep running on the server after closing this tab.</p></header>
+  <div className="flex flex-wrap gap-2">
+   {[["import-all","Import All","cloud_download"],["test-all","Test All","science"],
+    ["clear-imported","Delete All (Imported)","delete_outline"],["deactivate-all","Deactivate All","block"],["activate-all","Activate All","check_circle"]].map(([kind,label,icon])=>
+    <button key={kind} type="button" onClick={()=>action(kind)} disabled={!!busy}
+     className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-2 text-xs hover:bg-sidebar disabled:opacity-40">
+     <span className="material-symbols-outlined text-[17px]">{icon}</span>{busy===kind?"Queuing...":label}</button>)}
+  </div>
+  <label className="flex flex-wrap items-center gap-2 text-xs text-text-muted">Max models per operation
+    <input aria-label="Maximum models per job" type="number" min="1" max="10000" value={maxModels}
+     onChange={e=>setMaxModels(Math.max(1,Math.min(10000,Number(e.target.value)||1)))}
+     className="w-24 rounded border border-border bg-transparent px-2 py-1.5 text-text-main"/>
+   </label>
+  <p className="text-xs text-text-muted">Import creates catalog snapshots, not published routes. Test All is sequential, sends real inference and requires confirmation. Delete does not remove provider credentials.</p>
+  {error&&<p role="alert" className="rounded border border-red-500/40 p-3 text-xs text-red-400">{error}</p>}
+  <section className="rounded-xl border border-border bg-card p-4">
+   <h2 className="mb-2 text-sm font-semibold">Background jobs</h2>
+   {!jobs.length?<p className="text-sm text-text-muted">No jobs yet</p>:jobs.slice(0,7).map(j=>
+    <div className="mb-2 rounded border border-border p-3 text-xs" key={j.id}>
+     <div className="flex flex-wrap items-center justify-between gap-2">
+      <strong>{j.type}</strong><span>{j.state} · {j.completed||0}/{j.total||0} · {j.passed||0} passed · {j.failed||0} failed</span>
+      <div className="flex gap-2">
+       {j.state==="running"&&<button className="underline" onClick={()=>changeJob(j.id,"pause")}>Pause</button>}
+       {j.state==="paused"&&<button className="underline" onClick={()=>changeJob(j.id,"resume")}>Resume</button>}
+       {["queued","running","paused","pausing"].includes(j.state)&&<button className="underline" onClick={()=>changeJob(j.id,"cancel")}>Cancel</button>}
+      </div>
+     </div>
+     <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-sidebar">
+      <div className="h-full bg-primary transition-all" style={{width:(j.total?Math.min(100,100*(j.completed||0)/j.total):0)+"%"}}/></div>
+    </div>)}
+  </section>
+  <section className="rounded-xl border border-border bg-card p-3">
+   <div className="mb-3 flex flex-wrap justify-between gap-2">
+    <input aria-label="Search all models" value={query} onChange={e=>{setQuery(e.target.value);setOffset(0)}}
+      placeholder="Search model / provider..." className="w-64 max-w-full rounded-lg border border-border bg-transparent px-3 py-2 text-sm"/>
+    <div className="flex items-center gap-2">
+     <select aria-label="Sort models" value={sort} onChange={e=>{setSort(e.target.value);setOffset(0)}}
+      className="rounded border border-border bg-card px-2 py-2 text-xs">
+      <option value="provider">Provider</option><option value="model">Model</option>
+      <option value="latency">Fastest response</option><option value="status">Test status</option>
+      <option value="last-test">Last tested</option>
+     </select>
+     <button type="button" onClick={load} className="rounded border border-border px-3 py-2 text-xs">Refresh</button>
+    </div>
+   </div>
+   <div className="w-full overflow-x-auto">
+    <table className="w-full min-w-[700px] text-left text-xs">
+     <thead><tr className="border-b border-border text-text-muted">
+      {["Provider","Model","Kind","Source","Active","Test","Latency"].map(n=><th className="px-3 py-2" key={n}>{n}</th>)}
+     </tr></thead>
+     <tbody>{models.map(m=><tr key={m.id} className="border-b border-border/40 hover:bg-sidebar">
+      <td className="px-3 py-3">{m.provider}</td><td className="max-w-[350px] break-all px-3 py-3 font-mono">{m.model}</td>
+      <td className="px-3 py-3">{m.kind}</td><td className="px-3 py-3">{m.source}</td>
+      <td className="px-3 py-3">{m.enabled?"Yes":"No"}</td>
+      <td className="px-3 py-3">{m.testok===null?"Not tested":m.testok?"Passed":"Failed"}</td>
+      <td className="px-3 py-3">{m.latencyms===null?"—":m.latencyms+" ms"}</td>
+     </tr>)}</tbody></table>
+    {!models.length&&<p className="py-8 text-center text-sm text-text-muted">Catalog empty. Click Import All to discover providers.</p>}
+   </div>
+   <div className="mt-3 flex justify-between text-xs text-text-muted">
+    <span>{total?offset+1:0}–{Math.min(total,offset+models.length)} of {total}</span>
+    <div className="flex gap-2"><button disabled={offset===0} onClick={()=>setOffset(Math.max(0,offset-100))}>Previous</button>
+     <button disabled={offset+100>=total} onClick={()=>setOffset(offset+100)}>Next</button></div>
+   </div>
+  </section>
+ </main>
+}

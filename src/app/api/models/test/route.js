@@ -1,8 +1,12 @@
+import {modelAdminAuth,modelMutationAllowed,privateHeaders} from "@/lib/models/modelAuth";
 import { NextResponse } from "next/server";
 import { pingModelByKind } from "./ping";
 
 // POST /api/models/test - Ping a single model via internal completions or embeddings
 export async function POST(request) {
+ if(!modelMutationAllowed(request))return NextResponse.json({error:"Cross-site model test blocked"},{status:403,headers:privateHeaders});
+ const access=await modelAdminAuth();
+ if(!access.allowed)return NextResponse.json({error:"Dashboard login required"},{status:access.status,headers:privateHeaders});
   try {
     const { model, kind } = await request.json();
     if (!model) return NextResponse.json({ error: "Model required" }, { status: 400 });

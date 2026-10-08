@@ -130,6 +130,7 @@ export async function handleChat(request, clientRawRequest = null) {
         comboName: modelStr,
         judgeModel: comboStrategies[modelStr]?.judgeModel,
         tuning: comboStrategies[modelStr]?.fusionTuning,
+        cooldownPolicy: settings.comboModelCooldownPolicy,
       });
     }
 
@@ -148,6 +149,7 @@ export async function handleChat(request, clientRawRequest = null) {
       comboStickyLimit,
       retryBudget: routeGroup.retryBudget,
       routingGroup: routeGroup,
+      cooldownPolicy: settings.comboModelCooldownPolicy,
     });
   }
 
@@ -169,6 +171,7 @@ export async function handleChat(request, clientRawRequest = null) {
       comboStrategy: getActiveAdapterStrategy(requiredCapabilities, settings),
       retryBudget: routeGroup.retryBudget,
       routingGroup: routeGroup,
+      cooldownPolicy: settings.comboModelCooldownPolicy,
     });
   }
 
@@ -234,6 +237,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
           comboName: modelStr,
           judgeModel: comboStrategies[modelStr]?.judgeModel,
           tuning: comboStrategies[modelStr]?.fusionTuning,
+          cooldownPolicy: chatSettings.comboModelCooldownPolicy,
         });
       }
 
@@ -252,6 +256,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
         comboStickyLimit,
         retryBudget: routeGroup.retryBudget,
         routingGroup: routeGroup,
+        cooldownPolicy: chatSettings.comboModelCooldownPolicy,
       });
     }
     log.warn("CHAT", "Invalid model format", { model: modelStr });
