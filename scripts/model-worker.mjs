@@ -8,7 +8,8 @@ import { modelDb,saveCatalogBatch,saveCatalogTest,deleteCatalog } from "../src/l
 import { acquireJob,heartbeat,updateJob,saveJobItem,nextJobItem,finishJobItem } from "../src/lib/models/modelJobs.js";
 import {createHash} from "node:crypto";
 import {BENCH_PROFILES} from "../src/lib/models/benchmarkMetrics.js";
-import {createBenchmarkRun,recordBenchmarkSample,readRunSamples,summarizeRun,benchmarkDb} from "../src/lib/models/benchmarkRepo.js";
+import {QUALITY_TASKS,QUALITY_SUITE_VERSION} from "../src/lib/models/benchmarkQuality.js";
+import {createBenchmarkRun,recordBenchmarkSample,recordBenchmarkBatch,readRunSamples,summarizeRun,benchmarkDb} from "../src/lib/models/benchmarkRepo.js";
 
 const workerId="model-worker-"+randomUUID();
 const BASE=process.env.TOPROUTER_WORKER_BASE_URL||"http://127.0.0.1:20128";
@@ -43,7 +44,14 @@ async function initialize(job){
    list.push({id:c.id,provider:c.provider,connectionid:c.id});
   }
  } else if(job.type==="test-all"||job.type==="benchmark-all"){
-  list=await db.all("SELECT id AS modelid,provider FROM modelcatalog WHERE enabled=1 AND kind='llm' ORDER BY provider,model LIMIT ?",[limit]);
+  const selected=job.type==="benchmark-all"?(job.options.modelIds||[]):[];
+  if(selected.length){
+   list=await db.all("SELECT id AS modelid,provider FROM modelcatalog WHERE enabled=1 AND kind='llm' AND id IN ("+selected.map(()=>"?").join(",")+")",[...selected]);
+   if(list.length!==selected.length)throw Error("Selected benchmark model missing, disabled or not text/LLM");
+   list.sort((a,b)=>selected.indexOf(a.modelid)-selected.indexOf(b.modelid));
+  }else{
+   list=await db.all("SELECT id AS modelid,provider FROM modelcatalog WHERE enabled=1 AND kind='llm' ORDER BY provider,model LIMIT ?",[limit]);
+  }
  } else {
   list=[{id:job.type,provider:"catalog"}];
  }
@@ -73,22 +81,43 @@ async function processItem(job,item){
   const selected=BENCH_PROFILES[profile];
   const runId=await createBenchmarkRun({jobId:job.id,modelId:item.modelid,
     profile,repeats,maxOutputTokens,
-    promptHash:createHash("sha256").update(selected.prompt).digest("hex")});
+    promptHash:createHash("sha256").update(profile==="quality"?
+      QUALITY_SUITE_VERSION+":"+QUALITY_TASKS.map(x=>x.prompt).join("|"):selected.prompt).digest("hex"),
+    concurrency:profile==="stability"?(job.options.concurrency||1):1,
+    seed:job.options.seed,protocol:job.options.protocol||"chat"});
   const existing=await readRunSamples(runId);
   const db=await benchmarkDb();
   const jobSpend=async()=>db.get("SELECT COALESCE(SUM(estimatedcostusd),0) AS spent,COUNT(*) AS attempts,COUNT(estimatedcostusd) AS priced FROM modelbenchmarksamples WHERE runid LIKE ?",[job.id+":%"]);
   // Stop before dispatch if *estimated* spent across every model in this job
   // meets the approved ceiling. Unknown usage/pricing cannot guarantee USD.
-  for(let index=existing.length;index<repeats;index++){
+  const parallel=profile==="stability"?(job.options.concurrency||1):1;
+  const approved=job.options.maxRequests;
+  for(let index=existing.length;index<repeats;){
    const spent=await jobSpend();
    if(Number(spent.spent)>=maxEstimatedUsd){
     await summarizeRun({runId,modelId:item.modelid,profile});
-    return {ok:false,error:"Benchmark estimated USD budget reached"};
+    return {ok:false,error:"Estimated benchmark USD ceiling reached; model stopped"};
    }
-   let result;
-   try{result=await local("/api/benchmark/probe","POST",{model:item.modelid,profile,maxOutputTokens});}
-   catch(error){result={ok:false,status:0,stream:selected.stream,errorCategory:"probe-transport",error:String(error.message||error).slice(0,120)};}
-   await recordBenchmarkSample({runId,modelId:item.modelid,profile,index,result});
+   if(Number(spent.attempts)>=approved){
+    await summarizeRun({runId,modelId:item.modelid,profile});
+    return {ok:false,error:"Benchmark request ceiling reached"};
+   }
+   const batch=Array.from({length:Math.min(parallel,repeats-index,approved-Number(spent.attempts))},
+    (_,offset)=>index+offset);
+   const batchStart=performance.now();
+   const measurements=await Promise.all(batch.map(async number=>{
+    let result;
+    try{result=await local("/api/benchmark/probe","POST",{
+       model:item.modelid,profile,maxOutputTokens,protocol:job.options.protocol||"chat",
+       caseId:profile==="quality"?(number+(job.options.seed||0))%QUALITY_TASKS.length:undefined
+     });}
+    catch(error){result={ok:false,status:0,stream:selected.stream,errorCategory:"probe-transport",error:String(error.message||error).slice(0,120)};}
+    await recordBenchmarkSample({runId,modelId:item.modelid,profile,index:number,result});
+    return result;
+   }));
+   await recordBenchmarkBatch({runId,index,concurrency:parallel,samples:measurements,
+    elapsedMs:performance.now()-batchStart});
+   index+=batch.length;
    await sleep(200);
   }
   const summary=await summarizeRun({runId,modelId:item.modelid,profile});

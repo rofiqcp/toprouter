@@ -1,31 +1,37 @@
+import {evaluateQuality,qualityTask} from "./benchmarkQuality.js";
 import {BENCH_PROFILES} from "./benchmarkMetrics.js";
 // No prompts, responses, credentials or raw SSE bytes are persisted.
 const safeNum=x=>x!==null&&x!==undefined&&Number.isFinite(Number(x))&&Number(x)>=0?Number(x):null;
 const elapsed=start=>Math.round(performance.now()-start);
 const category=(status,error)=>error?.name==="TimeoutError"||error?.name==="AbortError"?"timeout":status===429?"rate-limited":status>=500?"server-error":status>=400?"client-error":"invalid-response";
-const evaluate=(text,profile)=>{
- if(profile!=="quality")return null;
- try{return JSON.parse(text.trim())?.ready===true}catch{return false}
-};
-export async function probeBenchmark({model,profile="streaming",maxOutputTokens=128,headers,baseUrl="http://127.0.0.1:20128",price=null,fetchImpl=fetch}){
+
+export async function probeBenchmark({model,profile="streaming",maxOutputTokens=null,headers,baseUrl="http://127.0.0.1:20128",price=null,caseId=0,protocol="chat",fetchImpl=fetch}){
  if(typeof model!=="string"||model.length>300||!model.includes("/"))throw Error("Model must be provider/model");
  if(!BENCH_PROFILES[profile])throw Error("Unsupported benchmark profile");
+ if(!["chat","responses"].includes(protocol))throw Error("Unsupported live benchmark protocol");
  if(!/^http:\/\/(?:127\.0\.0\.1|localhost):\d{2,5}$/.test(baseUrl))throw Error("Benchmark target must be local gateway");
  const cfg=BENCH_PROFILES[profile],stream=cfg.stream,limit=Math.max(16,Math.min(256,Number(maxOutputTokens)||cfg.maxOutputTokens));
- const payload={model,stream,max_tokens:limit,temperature:0,messages:[{role:"user",content:cfg.prompt}]};
- if(stream)payload.stream_options={include_usage:true};
- const start=performance.now(),base={model,profile,stream,ok:false,status:0,e2eMs:null,ttftMs:null,tpotMs:null,outputTps:null,inputTokens:null,outputTokens:null,estimatedCostUsd:null,qualityPass:null,errorCategory:null};
+ const scenario=profile==="quality"?qualityTask(caseId):null;
+ const prompt=scenario?.prompt||cfg.prompt;
+ const payload=protocol==="responses"?
+  {model,stream,max_output_tokens:limit,input:[{role:"user",content:prompt}]}:
+  {model,stream,max_tokens:limit,temperature:0,messages:[{role:"user",content:prompt}]};
+ if(stream&&protocol==="chat")payload.stream_options={include_usage:true};
+ const start=performance.now(),base={model,profile,stream,ok:false,status:0,e2eMs:null,ttftMs:null,tpotMs:null,outputTps:null,inputTokens:null,outputTokens:null,estimatedCostUsd:null,qualityPass:null,errorCategory:null,caseId:scenario?scenario.id:null,
+  itlChunkP50Ms:null,chunkCount:0,tokenSource:null,protocol};
  let response;
  try{
-  response=await fetchImpl(baseUrl+"/api/v1/chat/completions",{method:"POST",headers,
+  response=await fetchImpl(baseUrl+(protocol==="responses"?"/api/v1/responses":"/api/v1/chat/completions"),{method:"POST",headers,
    body:JSON.stringify(payload),signal:AbortSignal.timeout(30000)});
   base.status=response.status;
   if(!response.ok){await response.body?.cancel().catch(()=>{});return {...base,e2eMs:elapsed(start),errorCategory:category(response.status)};}
-  let output="",inputTokens=null,outputTokens=null,ttftMs=null,error=false;
+  let output="",inputTokens=null,outputTokens=null,ttftMs=null,error=false,tokenSource=null;
+  let lastChunk=null;const chunkIntervals=[];let contentChunks=0;
   const readUsage=u=>{
    if(!u||typeof u!=="object")return;
    inputTokens=safeNum(u.prompt_tokens??u.input_tokens);
    outputTokens=safeNum(u.completion_tokens??u.output_tokens);
+   if(outputTokens!==null)tokenSource="provider_usage";
   };
   if(stream){
    if(!response.headers.get("content-type")?.includes("text/event-stream")){
@@ -42,11 +48,16 @@ export async function probeBenchmark({model,profile="streaming",maxOutputTokens=
     try{
      const d=JSON.parse(data);
      if(d?.error||d?.is_error===true){error=true;return;}
-     readUsage(d.usage);
+     readUsage(d.usage||d.response?.usage);
+     if(d.type==="response.completed"||d.type==="response.done")finished=true;
      const delta=d.choices?.[0]?.delta;
-     const text=delta?.content??delta?.text??"";
+     const text=protocol==="responses"?(d.type==="response.output_text.delta"?d.delta||"":""):
+       delta?.content??delta?.text??"";
      if(typeof text==="string"&&text){
-      if(ttftMs===null)ttftMs=elapsed(start);
+      const t=elapsed(start);
+      if(ttftMs===null)ttftMs=t;
+      if(lastChunk!==null)chunkIntervals.push(Math.max(0,t-lastChunk));
+      lastChunk=t;contentChunks++;
       output+=(output.length<10000?text.slice(0,10000-output.length):"");
      }
     }catch{error=true}
@@ -65,7 +76,8 @@ export async function probeBenchmark({model,profile="streaming",maxOutputTokens=
    const json=await response.json().catch(()=>null);
    if(!json||json.error||json.is_error){error=true;}
    else{
-    output=String(json.choices?.[0]?.message?.content??json.output_text??"").slice(0,10000);
+    output=String(json.choices?.[0]?.message?.content??json.output_text??
+     (Array.isArray(json.output)?json.output.flatMap(x=>(x.content||[]).map(c=>c.text||"")).join(""):"")).slice(0,10000);
     readUsage(json.usage);
    }
   }
@@ -79,7 +91,9 @@ export async function probeBenchmark({model,profile="streaming",maxOutputTokens=
    Math.round(1e8*(inputTokens*Number(price.input)+outputTokens*Number(price.output))/1e6)/1e8:null;
   return {...base,ok,status:response.status,e2eMs,ttftMs,tpotMs,outputTps,
    inputTokens,outputTokens,estimatedCostUsd,
-   qualityPass:ok?evaluate(output,profile):null,
+   qualityPass:ok&&profile==="quality"?evaluateQuality(output,caseId):null,
+   itlChunkP50Ms:chunkIntervals.length?[...chunkIntervals].sort((a,b)=>a-b)[Math.floor((chunkIntervals.length-1)*.5)]:null,
+   chunkCount:contentChunks,tokenSource,
    errorCategory:ok?null:error?"upstream-stream-or-payload-error":"empty-output"};
  }catch(e){return {...base,e2eMs:elapsed(start),errorCategory:category(base.status,e)};}
 }

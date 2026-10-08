@@ -41,7 +41,7 @@ try{
  await saveCatalog({provider:"fixture-bench",model:"alpha"});
  await saveCatalog({provider:"fixture-bench",model:"beta"});
  const {job}=await createJob("benchmark-all",{maxModels:2,repeats:5,maxRequests:10,allowPaid:true,
-  maxEstimatedUsd:3,profile:"streaming"});
+  maxEstimatedUsd:3,profile:"stability",concurrency:4});
  start();
  await wait(async()=>(await getJob(job.id)).completed>=1);
  await jobAction(job.id,"pause");
@@ -58,11 +58,11 @@ try{
  assert.equal(completed.state,"completed");
  assert.equal(completed.completed,2);assert.equal(completed.failed,0);
  assert.equal(calls,10,"Only 2x5 real probe requests, no replay");
- assert.equal(maxParallel,1);
- const data=await leaderboard({profile:"streaming",q:"fixture-bench"});
+ assert.equal(maxParallel,4);
+ const data=await leaderboard({profile:"stability",concurrency:4,maxOutputTokens:64,q:"fixture-bench"});
  assert.equal(data.total,2);assert.equal(data.rows[0].score,null,"5 samples are provisional, not ranked");
  for(const x of ["fixture-bench/alpha","fixture-bench/beta"]){
-  const runId=job.id+":"+x+":streaming";
+  const runId=job.id+":"+x+":stability";
   assert.equal((await readRunSamples(runId)).length,5);
  }
  console.log("P2_WORKER_BENCHMARK_DURABLE_PASS",completed.completed,"models",calls,"samples","maxParallel",maxParallel);

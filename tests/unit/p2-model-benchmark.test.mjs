@@ -82,6 +82,8 @@ test("P2 paid benchmark job requires explicit approval, request and token bounds
  await assert.rejects(()=>createJob("benchmark-all",{maxModels:12,repeats:50,maxRequests:20,allowPaid:true}),/exceeds/);
  const {job}=await createJob("benchmark-all",{maxModels:2,repeats:5,maxRequests:10,allowPaid:true,profile:"quality"});
  assert.equal(job.options.maxRequests,10);assert.equal(job.options.repeats,5);
+ const {modelDb}=await import("../../src/lib/models/modelControl.js");
+ await (await modelDb()).run("UPDATE modeljobs SET state='completed' WHERE id=?",[job.id]);
 });
 
 import {recommendBenchmarked,canarySelected,benchmarkCanaryMode,resetBenchmarkRoutingCache} from "../../src/lib/models/benchmarkRouting.js";

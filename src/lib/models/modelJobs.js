@@ -16,9 +16,17 @@ export async function createJob(type,options={}){
   safe.repeats=Math.max(5,Math.min(50,Number(options.repeats)||5));
   safe.maxOutputTokens=Math.max(16,Math.min(256,Number(options.maxOutputTokens)||BENCH_PROFILES[safe.profile].maxOutputTokens));
   safe.maxRequests=Math.max(5,Math.min(200,Number(options.maxRequests)||20));
-  if(safe.maxModels*safe.repeats>safe.maxRequests)
-   throw Error("Selected model count × repeats exceeds maximum paid requests");
   safe.maxEstimatedUsd=Math.max(0,Math.min(100,Number(options.maxEstimatedUsd)||3));
+  const chosen=Array.isArray(options.modelIds)?options.modelIds:[];
+  if(chosen.length>12||chosen.some(id=>typeof id!=="string"||id.length>300||!id.includes("/")))
+   throw Error("Model selection must contain up to 12 provider/model identifiers");
+  safe.modelIds=[...new Set(chosen)];
+  if(safe.modelIds.length)safe.maxModels=safe.modelIds.length;
+  safe.concurrency=[1,2,4].includes(Number(options.concurrency))?Number(options.concurrency):1;
+  if(safe.maxModels*safe.repeats>safe.maxRequests)
+   throw Error("Selected models x repeats exceeds maximum paid requests");
+  safe.protocol=["chat","responses"].includes(options.protocol)?options.protocol:"chat";
+  safe.seed=Math.max(0,Math.min(999999,Number(options.seed)||20261009));
   safe.dryRun=false;
  }
 
@@ -27,7 +35,11 @@ export async function createJob(type,options={}){
  // and resurrect rows or test a catalog while it is being deleted.
  const prior=await db.get("SELECT id,type FROM modeljobs WHERE state IN ('queued','running','paused','pausing','cancelling') ORDER BY createdat LIMIT 1");
  if(prior){
-  if(prior.type===type)return {job:await getJob(prior.id),existing:true};
+  if(prior.type===type){
+   const earlier=await getJob(prior.id);
+   if(JSON.stringify(earlier?.options)===JSON.stringify(safe))return {job:earlier,existing:true};
+   throw Error("A model job of this type is active with different options; wait or cancel it first");
+  }
   throw Error("Another model job is already active; wait or cancel it first");
  }
  const id=randomUUID(),at=iso();

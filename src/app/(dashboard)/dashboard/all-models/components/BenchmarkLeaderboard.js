@@ -1,20 +1,23 @@
 "use client";
 import {useCallback,useEffect,useState} from "react";
 const profiles=[["streaming","Streaming (TTFT/TPS)"],["latency","Latency / non-stream"],["stability","Stability"],["quality","JSON conformance"]];
-const order=[["balanced","Balanced"],["fastest","Fastest"],["reliable","Most reliable"],["cheapest","Cheapest"],["latency","P95 latency"],["tps","Output TPS"]];
+const order=[["balanced","Balanced"],["fastest","Fastest"],["reliable","Most reliable"],["cheapest","Cheapest"],["latency","P95 latency"],["tps","Output TPS"],["quality","Functional conformance"]];
 const fmt=(value,unit="")=>typeof value==="number"&&Number.isFinite(value)?value.toLocaleString(undefined,{maximumFractionDigits:3})+unit:"—";
 export default function BenchmarkLeaderboard(){
  const [profile,setProfile]=useState("streaming"),[sort,setSort]=useState("balanced"),[ranked,setRanked]=useState(false);
+ const [concurrency,setConcurrency]=useState(1),[outputCap,setOutputCap]=useState(128),[protocol,setProtocol]=useState("chat");
+ const [contract,setContract]=useState(null),[canary,setCanary]=useState(null);
  const [rows,setRows]=useState([]),[total,setTotal]=useState(0),[q,setQ]=useState(""),[offset,setOffset]=useState(0);
  const [error,setError]=useState(""),[selected,setSelected]=useState(null),[samples,setSamples]=useState([]);
  const refresh=useCallback(async()=>{
   try{
-   const params=new URLSearchParams({profile,sort,ranked:String(ranked),q,offset:String(offset),limit:"100"});
+   const params=new URLSearchParams({profile,sort,ranked:String(ranked),q,offset:String(offset),limit:"100",
+    concurrency:String(concurrency),maxOutputTokens:String(outputCap),protocol});
    const response=await fetch("/api/benchmark/leaderboard?"+params,{cache:"no-store"});
    if(!response.ok)throw Error("Benchmark leaderboard not accessible");
    const d=await response.json();setRows(d.rows||[]);setTotal(d.total||0);setError("");
   }catch(e){setError(e.message)}
- },[profile,sort,ranked,q,offset]);
+ },[profile,sort,ranked,q,offset,concurrency,outputCap,protocol]);
  useEffect(()=>{queueMicrotask(refresh);const t=setInterval(refresh,10000);return()=>clearInterval(t)},[refresh]);
  const inspect=async x=>{
   setSelected(x);setSamples([]);
@@ -24,7 +27,8 @@ export default function BenchmarkLeaderboard(){
   }catch{}
  };
  const exportCSV=()=>{
-  const p=new URLSearchParams({profile,sort,ranked:String(ranked),q,offset:"0",limit:"250",format:"csv"});
+  const p=new URLSearchParams({profile,sort,ranked:String(ranked),q,offset:"0",limit:"250",format:"csv",
+    concurrency:String(concurrency),maxOutputTokens:String(outputCap),protocol});
   window.location.assign("/api/benchmark/leaderboard?"+p);
  };
  return <section className="rounded-xl border border-border bg-card p-3 sm:p-4 space-y-4" aria-label="Benchmark Leaderboard">
@@ -34,15 +38,49 @@ export default function BenchmarkLeaderboard(){
    </div><button type="button" onClick={exportCSV} className="rounded border border-border px-3 py-2 text-xs">Export CSV</button>
   </div>
   <div className="flex flex-wrap items-center gap-2">
-   <select aria-label="Benchmark profile" value={profile} onChange={e=>{setProfile(e.target.value);setOffset(0);setSelected(null)}} className="rounded border border-border bg-card p-2 text-xs">
+   <select aria-label="Benchmark profile" value={profile} onChange={e=>{const profile=e.target.value;setProfile(profile);
+     setOutputCap(({latency:64,streaming:128,stability:64,quality:96})[profile]||128);
+     if(profile!=="stability")setConcurrency(1);setOffset(0);setSelected(null)}} className="rounded border border-border bg-card p-2 text-xs">
     {profiles.map(([id,name])=><option key={id} value={id}>{name}</option>)}
    </select>
    <select aria-label="Benchmark score sort" value={sort} onChange={e=>{setSort(e.target.value);setOffset(0)}} className="rounded border border-border bg-card p-2 text-xs">
     {order.map(([id,name])=><option value={id} key={id}>{name}</option>)}
    </select>
+   <select aria-label="Leaderboard protocol" value={protocol} onChange={e=>{setProtocol(e.target.value);setOffset(0)}}
+     className="rounded border border-border bg-card p-2 text-xs">
+    <option value="chat">OpenAI Chat</option><option value="responses">OpenAI Responses</option>
+   </select>
+   <select aria-label="Leaderboard concurrency" value={concurrency} onChange={e=>{setConcurrency(Number(e.target.value));setOffset(0)}}
+     className="rounded border border-border bg-card p-2 text-xs">
+    <option value={1}>Concurrency 1</option><option value={2}>Concurrency 2</option><option value={4}>Concurrency 4</option>
+   </select>
+   <label className="text-xs">Output cap
+    <input aria-label="Leaderboard output cap" type="number" min="16" max="256" value={outputCap}
+     onChange={e=>{setOutputCap(Math.max(16,Math.min(256,Number(e.target.value)||128)));setOffset(0)}}
+     className="ml-1 w-20 rounded border border-border bg-transparent p-2"/>
+   </label>
    <input aria-label="Search benchmark models" placeholder="Model / provider..." value={q} onChange={e=>{setQ(e.target.value);setOffset(0)}} className="min-w-0 rounded border border-border bg-transparent p-2 text-xs"/>
    <label className="flex items-center gap-1.5 text-xs"><input type="checkbox" checked={ranked} onChange={e=>{setRanked(e.target.checked);setOffset(0)}}/>Ranked only</label>
    <button onClick={refresh} className="rounded border border-border p-2 text-xs">Refresh</button>
+  </div>
+  <div className="flex flex-wrap items-center gap-2">
+   <button type="button" className="rounded border border-border px-3 py-2 text-xs"
+    onClick={async()=>{try{const r=await fetch("/api/benchmark/conformance",{cache:"no-store"});
+      if(!r.ok)throw Error("Synthetic protocol fixture tests unavailable");setContract(await r.json())}catch(e){setError(e.message)}}}>
+    Check Protocol Fixtures
+   </button>
+   {contract&&<span className="text-xs text-text-muted">
+     Synthetic fixtures {contract.passed}/{contract.total} · Not a live provider test
+    </span>}
+   <button type="button" className="rounded border border-border px-3 py-2 text-xs"
+    onClick={async()=>{try{const r=await fetch("/api/benchmark/canary",{cache:"no-store"});
+      if(!r.ok)throw Error("Canary guard unavailable");setCanary(await r.json())}catch(e){setError(e.message)}}}>
+     Canary Safety
+   </button>
+   {canary&&<span className="text-xs text-text-muted">
+     Smart {canary.smartRouting} · Benchmark {canary.benchmarkRouting} · Canary {canary.configuredPercent}% ·
+     {canary.guard?.suspended?" AUTO-HALTED ("+canary.guard.reason+")":" Guard healthy"}
+    </span>}
   </div>
   {error&&<p role="alert" className="text-xs text-red-500">{error}</p>}
   <div className="w-full overflow-x-auto"><table className="w-full min-w-[920px] text-left text-xs">
@@ -71,8 +109,11 @@ export default function BenchmarkLeaderboard(){
     <button aria-label="Close benchmark details" onClick={()=>setSelected(null)}>✕</button></div>
    <p className="text-xs text-text-muted">Version {selected.version} · Profile {selected.profile} · Confidence {selected.confidence}. Scores are endpoint performance measures, not general model intelligence.</p>
    <p className="text-xs">Errors: {JSON.stringify(selected.errors||{})} · TTFT P95: {fmt(selected.ttftP95Ms," ms")} · TPOT: {fmt(selected.tpotMs," ms")} · P99: {fmt(selected.latencyP99Ms," ms")}</p>
-   <p className="text-xs">Quality JSON conformance: {fmt(selected.qualityAccuracy==null?null:selected.qualityAccuracy*100,"%")} · Cost/token may be unavailable if usage/pricing is missing.</p>
-   <p className="text-xs text-text-muted">Sample records: {samples.length}; no raw prompts, response bodies or credentials stored.</p>
+   <p className="text-xs">Functional task conformance: {fmt(selected.qualityAccuracy==null?null:selected.qualityAccuracy*100,"%")} · Cost/token may be unavailable if usage/pricing is missing.</p>
+   <p className="text-xs">Chunk ITL P50: {fmt(selected.itlChunkP50Ms," ms")} ·
+     Goodput: {fmt(selected.goodputRps," req/s")} / {fmt(selected.goodputOutputTokensPerSec," tokens/s")} ·
+     Completed batches: {selected.measuredBatchCount||0} · Score delta: {fmt(selected.scoreDelta)}</p>
+   <p className="text-xs text-text-muted">Workload: {selected.workloadKey} · Sample records: {samples.length}; no raw prompts, response bodies or credentials stored.</p>
   </section>}
  </section>;
 }

@@ -8,7 +8,8 @@ export async function GET(request){
  try{
   const u=new URL(request.url),q=u.searchParams;
   const body=await leaderboard({profile:q.get("profile")||"streaming",sort:q.get("sort")||"balanced",
-   onlyRanked:q.get("ranked")==="true",limit:q.get("limit")||100,offset:q.get("offset")||0,q:q.get("q")||""});
+   onlyRanked:q.get("ranked")==="true",limit:q.get("limit")||100,offset:q.get("offset")||0,q:q.get("q")||"",
+   concurrency:q.get("concurrency")||1,maxOutputTokens:q.get("maxOutputTokens")||128,protocol:q.get("protocol")||"chat"});
   if(q.get("format")==="csv"){
    const cols=["modelId","profile","score","scoreStatus","attempts","successes","successRate","ttftP50Ms","outputTps","latencyP95Ms","estimatedCostUsd","confidence","version","updatedAt"];
    const lines=[cols.join(","),...body.rows.map(row=>cols.map(c=>esc(row[c])).join(","))];

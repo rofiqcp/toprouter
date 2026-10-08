@@ -8,6 +8,8 @@ export default function AllModelsPage(){
  const [sort,setSort]=useState("provider"),[maxModels,setMaxModels]=useState(100);
  const [benchProfile,setBenchProfile]=useState("streaming"),[benchRepeats,setBenchRepeats]=useState(5);
  const [benchModels,setBenchModels]=useState(1),[benchMaxOutput,setBenchMaxOutput]=useState(128);
+ const [benchConcurrency,setBenchConcurrency]=useState(1),[benchSelected,setBenchSelected]=useState("");
+ const [benchProtocol,setBenchProtocol]=useState("chat");
  const [benchMaxRequests,setBenchMaxRequests]=useState(20),[benchMaxUsd,setBenchMaxUsd]=useState(3);
  const load=useCallback(async()=>{
   try{
@@ -33,6 +35,8 @@ export default function AllModelsPage(){
     body:JSON.stringify({type,options:{maxModels:type==="benchmark-all"?benchModels:maxModels,
      allowPaid:["test-all","benchmark-all"].includes(type),
      profile:benchProfile,repeats:benchRepeats,maxOutputTokens:benchMaxOutput,
+     concurrency:benchConcurrency,protocol:benchProtocol,
+     modelIds:benchSelected.split(/[\n,]+/).map(x=>x.trim()).filter(Boolean),
      maxRequests:benchMaxRequests,maxEstimatedUsd:benchMaxUsd}})});
    const d=await r.json();if(!r.ok)throw Error(d.error||"Could not queue job");await load();
   }catch(e){setError(e.message)}finally{setBusy("")}
@@ -60,7 +64,9 @@ export default function AllModelsPage(){
   <section className="rounded-xl border border-border bg-card p-3 space-y-3" aria-label="Benchmark Jobs">
     <h2 className="font-semibold text-sm">Benchmark All — paid, bounded measurement</h2>
     <div className="flex flex-wrap gap-3 text-xs">
-     <label>Profile <select aria-label="Benchmark job profile" value={benchProfile} onChange={e=>setBenchProfile(e.target.value)} className="block rounded border border-border bg-card p-2 mt-1">
+     <label>Profile <select aria-label="Benchmark job profile" value={benchProfile} onChange={e=>{const p=e.target.value;setBenchProfile(p);
+        setBenchMaxOutput(({latency:64,streaming:128,stability:64,quality:96})[p]||128);
+        if(p!=="stability")setBenchConcurrency(1)}} className="block rounded border border-border bg-card p-2 mt-1">
       <option value="streaming">Streaming (TTFT/TPS)</option><option value="latency">Latency</option>
       <option value="stability">Stability</option><option value="quality">JSON conformance</option>
      </select></label>
@@ -72,8 +78,27 @@ export default function AllModelsPage(){
        onChange={e=>set(Math.max(min,Math.min(max,Number(e.target.value)||min)))}
        className="block mt-1 w-32 rounded border border-border bg-transparent p-2"/></label>)}
     </div>
-    <p className="text-xs text-text-muted">Total planned requests: {benchModels*benchRepeats}. Requires explicit confirmation. Usage and pricing can be missing, so USD cap is an estimate, not a guaranteed provider charge. Unverified models never receive a fabricated score.</p>
-    <button type="button" disabled={!!busy||benchModels*benchRepeats>benchMaxRequests}
+    <div className="flex flex-wrap gap-3 text-xs">
+      <label>Protocol <select aria-label="Benchmark job protocol" value={benchProtocol}
+        onChange={e=>setBenchProtocol(e.target.value)}
+        className="mt-1 block rounded border border-border bg-card p-2">
+        <option value="chat">OpenAI Chat</option><option value="responses">OpenAI Responses</option>
+       </select></label>
+      <label>Stability concurrency <select aria-label="Benchmark concurrency" value={benchConcurrency}
+       onChange={e=>setBenchConcurrency(Number(e.target.value))}
+       className="mt-1 block rounded border border-border bg-card p-2">
+       <option value={1}>1 request at once</option><option value={2}>2 requests at once</option>
+       <option value={4}>4 requests at once</option>
+      </select></label>
+      <label className="flex-1 min-w-[240px]">Specific models (optional, one provider/model per line)
+       <textarea aria-label="Benchmark model shortlist" rows={2} value={benchSelected}
+        onChange={e=>setBenchSelected(e.target.value)}
+        placeholder="provider/model-1&#10;provider/model-2"
+        className="mt-1 block w-full rounded border border-border bg-transparent p-2 font-mono text-xs"/>
+      </label>
+    </div>
+    <p className="text-xs text-text-muted">Total planned requests: {(benchSelected.trim()?benchSelected.split(/[\n,]+/).filter(Boolean).length:benchModels)*benchRepeats}. Requires explicit confirmation. Usage and pricing can be missing, so USD cap is an estimate, not a guaranteed provider charge. Unverified models never receive a fabricated score.</p>
+    <button type="button" disabled={!!busy||(benchSelected.trim()?benchSelected.split(/[\n,]+/).filter(Boolean).length:benchModels)*benchRepeats>benchMaxRequests}
       onClick={()=>action("benchmark-all")}
       className="rounded-lg bg-primary px-3 py-2 text-xs text-white disabled:opacity-40">
       {busy==="benchmark-all"?"Queueing...":"Benchmark All"}

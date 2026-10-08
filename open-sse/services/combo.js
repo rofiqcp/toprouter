@@ -9,7 +9,7 @@ import { getCapabilitiesForModel } from "../providers/capabilities.js";
 import { extractTextContent } from "../translator/formats/gemini.js";
 import {readHealth,recordHealth,claimProbe,cooldownPolicy as normalPolicy} from "../../src/lib/models/modelControl.js";
 import {randomUUID} from "node:crypto";
-import {recommendBenchmarked,benchmarkCanaryMode} from "../../src/lib/models/benchmarkRouting.js";
+import {recommendBenchmarked,benchmarkCanaryMode,mayUseBenchmarkCanary,recordBenchmarkCanarySignal} from "../../src/lib/models/benchmarkRouting.js";
 async function availableModels(models,policy){
  if(!normalPolicy(policy).enabled)return {models,skipped:[],earliest:0};
  const keep=[],skipped=[];
@@ -36,11 +36,12 @@ async function noteModel(model,result,policy){
 
 // Do not call a successful upstream HTTP header a completed SSE response.
 // Forward each byte unchanged, recording success only once the stream ends.
-function markStreamOnCompletion(result,model,policy){
- if(!normalPolicy(policy).enabled)return result;
+function markStreamOnCompletion(result,model,policy,onFinish=null){
+ if(!normalPolicy(policy).enabled&&!onFinish)return result;
  const type=result.headers.get("content-type")||"";
  if(!type.includes("text/event-stream")||!result.body){
    void noteModel(model,{ok:true},policy);
+   if(onFinish)void onFinish({ok:true,status:result.status});
    return result;
  }
  let pending="",upstreamError=false;
@@ -71,6 +72,7 @@ function markStreamOnCompletion(result,model,policy){
    if(pending)inspect(pending);
    void noteModel(model,upstreamError?
      {ok:false,status:503,reason:"sse-upstream-error"}:{ok:true},policy);
+   if(onFinish)void onFinish({ok:!upstreamError,status:upstreamError?503:result.status});
   }
  }));
  return new Response(stream,{status:result.status,statusText:result.statusText,headers:result.headers});
@@ -387,12 +389,15 @@ export async function handleComboChat({ body, models, handleSingleModel, log, co
   // P2 benchmark policy is explicitly opt-in. Even with active P2.1, the
   // benchmark path requires a separate canary flag and mature comparable
   // scores for EVERY candidate; otherwise the historical order is unchanged.
+  let benchmarkObservation=null;
   if(comboStrategy==="fallback" && rotatedModels.length>1 &&
       ["true","1"].includes(String(process.env.TOPROUTER_BENCHMARK_SHADOW||"false").toLowerCase())){
     try{
       const report=await recommendBenchmarked(rotatedModels,{profile:"streaming"});
       const gate=benchmarkCanaryMode(routingGroup?.parentTraceId);
-      const willCanary=report.eligible&&gate.mode==="canary";
+      const willCanary=report.eligible&&gate.mode==="canary"&&await mayUseBenchmarkCanary();
+      if(report.eligible)benchmarkObservation={variant:willCanary?"canary":"baseline",
+        model:willCanary?report.recommended:report.baseline};
       if(routingGroup){
         routingGroup.routingEvents ||= [];
         if(routingGroup.routingEvents.length<20)routingGroup.routingEvents.push({
@@ -432,14 +437,27 @@ export async function handleComboChat({ body, models, handleSingleModel, log, co
     const modelStr = rotatedModels[i];
     log.info("COMBO", `Trying model ${i + 1}/${rotatedModels.length}: ${modelStr}`);
 
+    const routeStart=performance.now();
+    let responseHeaderMs=null;
+    const onBenchmark=(status)=> {
+      if(benchmarkObservation?.model===modelStr){
+        void recordBenchmarkCanarySignal({
+          variant:benchmarkObservation.variant,httpStatus:status,
+          headerMs:responseHeaderMs??Math.max(0,performance.now()-routeStart)
+        }).catch(()=>{});
+      }
+    };
     try {
       const result = await handleSingleModel(body, modelStr);
+      responseHeaderMs=Math.max(0,performance.now()-routeStart);
       
       if (result.headers.get("X-TopRouter-Retry-Budget-Exhausted") === "1")
         return result;
       // Success (2xx) - return response
       if (result.ok) {
-        const tracked=markStreamOnCompletion(result,modelStr,cooldownPolicy);
+        const tracked=markStreamOnCompletion(result,modelStr,cooldownPolicy,
+          benchmarkObservation?.model===modelStr?
+            outcome=>onBenchmark(outcome.status):null);
         log.info("COMBO", `Model ${modelStr} succeeded`);
         return tracked;
       }
@@ -466,6 +484,7 @@ export async function handleComboChat({ body, models, handleSingleModel, log, co
       }
 
       // Check if should fallback to next model
+      onBenchmark(result.status);
       const { shouldFallback, cooldownMs } = checkFallbackError(result.status, errorText);
       if(shouldFallback)await noteModel(modelStr,{ok:false,status:result.status,reason:errorText},cooldownPolicy);
 
@@ -488,6 +507,7 @@ export async function handleComboChat({ body, models, handleSingleModel, log, co
       if (!lastStatus) lastStatus = result.status;
       log.warn("COMBO", `Model ${modelStr} failed, trying next`, { status: result.status });
     } catch (error) {
+      if(error?.name!=="AbortError")onBenchmark(503);
       // A client-initiated cancellation is not evidence that a provider failed.
       if(error?.name==="AbortError") throw error;
       // Catch unexpected exceptions to ensure fallback continues
