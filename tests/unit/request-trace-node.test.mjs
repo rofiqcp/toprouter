@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import initSqlJs from "sql.js";
 import { redactTracePayload, buildRequestTrace, traceSummary } from "../../src/lib/observability/trace.js";
 
 test("recursive token and header redaction does not mutate input", () => {
@@ -50,4 +52,38 @@ test("recursive / oversized / circular structures do not explode logs", () => {
   const list = Array(220).fill("x");
   assert.equal(redactTracePayload(list).length, 201);
   assert.equal(redactTracePayload("x".repeat(70000)).endsWith("[TRUNCATED]"), true);
+});
+
+
+test("requestDetails SQL never regresses a completed/failed stream to pending", async () => {
+  const source = readFileSync(new URL("../../src/lib/db/repos/requestDetailsRepo.js", import.meta.url), "utf8");
+  const first = source.indexOf("INSERT INTO requestDetails(");
+  assert.ok(first >= 0, "Could not locate requestDetails UPSERT SQL");
+  const last = source.indexOf(String.fromCharCode(96), first);
+  const sql = source.slice(first, last);
+  assert.ok(sql.includes("WHERE (excluded.status"), "Terminal status guard missing");
+  const SQL = await initSqlJs();
+  const db = new SQL.Database();
+  db.run("CREATE TABLE requestDetails(id TEXT PRIMARY KEY, timestamp TEXT, provider TEXT, model TEXT, connectionId TEXT, status TEXT, data TEXT)");
+  const update = status => db.run(sql, ["trace-1", "2026-10-08T00:00:00Z", "test", "m", "acc", status, "{}"]);
+  const current = () => db.exec("SELECT status FROM requestDetails WHERE id = 'trace-1'")[0].values[0][0];
+  update("pending");
+  update("success");
+  update("pending");
+  assert.equal(current(), "success");
+  update("error");
+  update("pending");
+  assert.equal(current(), "error");
+  db.close();
+});
+
+test("trace summary never exposes payload contents on list API", () => {
+  const t = buildRequestTrace({
+    clientRawRequest: { body: { messages: [{ role: "user", content: "private_prompt_do_not_share" }] } },
+    finalResponse: { content: "private_completion_do_not_share" },
+  });
+  const listSafe = JSON.stringify(traceSummary(t));
+  assert.equal(listSafe.includes("private_prompt_do_not_share"), false);
+  assert.equal(listSafe.includes("private_completion_do_not_share"), false);
+  assert.equal(traceSummary(t).capturedStages.length, 2);
 });

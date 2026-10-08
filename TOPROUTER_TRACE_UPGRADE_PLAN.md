@@ -80,3 +80,43 @@ Date: 2026-10-08. Source references: 50 cloned projects at /home/sirobo/toproute
 - Verify authentication denial and run authorized requests in a non-production environment.
 - Test OpenAI Chat Completions JSON, Claude Messages, OpenAI Responses, Gemini, and streaming and forced-streaming adapters.
 - Verify trace IDs, streaming completion, non-SSE error branches, rate-limit fallback and token scrubbing.
+
+
+## P0 operational completion — 2026-10-08
+
+- Production `20128` was upgraded on 2026-10-08 using PM2_HOME=/home/sirobo/.pm2 (pm2-sirobo.service). The previous `.next` build remains intact for rollback. The initial ownership ambiguity was resolved: the RDC1 profile used a separate PM2_HOME.
+- An isolated release-candidate build is in `.next-p0-check/` (excluded from Git).
+- Localhost-only preview was exercised on port 20129 and later stopped to avoid duplicate background services after the production rollout.
+- An instrumented Express preview was verified on 3031 and stopped after cutover. Production uses frontend `20128` and Express backend `3030` with request tracing enabled; the production-compatible build in `.next-p0-prod/` was created with BACKEND_PORT=3030 so routes preserve the existing service split.
+- Start preview (after release-candidate build): `pm2 start deploy/p0-preview/ecosystem.config.cjs && pm2 save`.
+- Stop preview safely: `pm2 delete toprouter-p0-preview toprouter-p0-backend && pm2 save`.
+- Both active production PM2 processes have been verified online with `ENABLE_TRACE_INSPECTION=true`; 20128 health=200, /v1/models=200 via 3030, private request-details API without a session=401.
+- The old `.next` directory was NOT overwritten. PM2 frontend now runs `.next-p0-prod/standalone/custom-server.js`; `scripts/deploy-p0-production.cjs` retains a rollback path to `.next/standalone/custom-server.js`.
+- `ecosystem.config.cjs` now reads credentials from `.env` instead of using source-controlled defaults. The actual production cutover deliberately preserved all LIVE PM2 JWT/API secrets without changing any existing sessions. Rotating legacy credentials should be planned as a separate maintenance operation.
+- Failed diagnostic database transactions are requeued with bounded exponential retries; queued payloads are sanitized/truncated before buffering. A capacity ceiling avoids unbounded RAM usage, with dropped-log count warnings if the database remains unreachable.
+- Request IDs use random UUIDs, and streaming terminal outcomes cannot regress to pending after success/error.
+
+### Tests executed
+
+- `node --no-warnings --test tests/unit/request-trace-node.test.mjs` — 5/5 passed, including actual SQLite UPSERT status precedence and metadata-only leakage tests.
+- `NEXT_DIST_DIR=.next-p0-check npm run build` — passed (isolated output).
+- `node --experimental-default-type=module --import ./src/backend/register.mjs tests/e2e/request-trace-isolated.mjs` — 8/8 passed in a temporary SQLite database, including 401 anonymous, 403 non-allowlisted SSO and 200 authenticated full-detail traces.
+- Preview dashboard `/api/health` returned 200, trace detail without login returned 401; preview backend `/v1/models` returned 200; production frontend `/api/health` remained 200.
+- ESLint checks passed on modified P0 runtime modules; Git whitespace check passed.
+
+### Completion boundaries
+
+P0 is now deployed on the production 20128/3030 runtime. Production health and routing were verified after restart. An actual paid provider completion and an interactive browser inspection using the real operator login were intentionally NOT performed, so those remain manual acceptance checks. Synthetic end-to-end payload access is covered by isolated tests.
+
+
+### Production cutover and rollback
+
+- Active PM2_HOME: `/home/sirobo/.pm2`, managed by `pm2-sirobo.service`.
+- Production apps: `toprouter` (frontend port 20128, dist `.next-p0-prod`) and `toprouter-backend` (Express port 3030).
+- Read-only deployment check: `node scripts/deploy-p0-production.cjs --check`.
+- Controlled cutover: `node scripts/deploy-p0-production.cjs --deploy` (backs up PM2 dump and preserves all runtime secrets; rolls the frontend back to old `.next` if health or access checks fail).
+- The backup PM2 dump is private (mode 0600) under `/home/sirobo/.pm2/backup-before-p0-*.json`. Do not commit or email it: it contains environment values.
+- Never run `pm2` for TopRouter production without setting `PM2_HOME=/home/sirobo/.pm2`; the RDC1 remote shell also uses a separate PM2 profile.
+- Verified after deployment: `/api/health`=200, `/v1/models`=200 via backend, `/api/usage/request-details`=401 anonymously; the production PM2 processes are both online and carry ENABLE_TRACE_INSPECTION=true.
+- The temporary 20129/3031 preview PM2 apps have been removed after successful production validation.
+- Permissions hardened: `.env`, both PM2 dumps and TopRouter diagnostic logs are restricted to the owning account (files mode 0600, log directories 0700). The deployment script enforces mode 0600 on the production PM2 dump after saves.

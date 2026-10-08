@@ -102,6 +102,11 @@ export async function handleStreamingResponse({ providerResponse, provider, mode
     ? buildAbortedResponsesTerminalBytes
     : (message) => buildStreamErrorBytes(HTTP_STATUS.GATEWAY_TIMEOUT, message, sourceFormat);
   const onAbortTerminal = (message) => {
+    const terminal = traceContext?.streamTerminalState;
+    if (terminal?.status === "success" || terminal?.status === "error") {
+      return encodeTerminal(message);
+    }
+    if (terminal) terminal.status = "error";
     saveRequestDetail(buildRequestDetail({
       provider, model, connectionId,
       latency: { ttft: 0, total: Date.now() - requestStartTime },
@@ -147,6 +152,9 @@ export function buildOnStreamComplete({ provider, model, connectionId, apiKey, r
   const streamDetailId = traceId || `${Date.now()}-${Math.random().toString(36).slice(2, 11)}`;
 
   const onStreamComplete = (contentObj, usage, ttftAt) => {
+    const terminal = traceContext?.streamTerminalState;
+    if (terminal?.status === "success" || terminal?.status === "error") return;
+    if (terminal) terminal.status = "success";
     const latency = {
       ttft: ttftAt ? ttftAt - requestStartTime : Date.now() - requestStartTime,
       total: Date.now() - requestStartTime

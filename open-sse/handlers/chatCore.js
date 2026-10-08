@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { detectFormat, getTargetFormat, resolveTransport } from "../services/provider.js";
 import { translateRequest } from "../translator/index.js";
 import { applyThinking, extractThinking, stripThinkingSuffix } from "../translator/concerns/thinkingUnified.js";
@@ -62,7 +63,7 @@ export function stripContinuityFields(body) {
 export async function handleChatCore({ body, modelInfo, credentials, log, onCredentialsRefreshed, onRequestSuccess, onDisconnect, clientRawRequest, connectionId, userAgent, apiKey, ccFilterNaming, rtkEnabled, headroomEnabled, headroomUrl, headroomCompressUserMessages, headroomTimeoutMs, cavemanEnabled, cavemanLevel, ponytailEnabled, ponytailLevel, pxpipeEnabled, pxpipeMinChars, pxpipeTimeoutMs, pxpipeTransform, onPxpipeEvent, sourceFormatOverride, providerThinking }) {
   const { provider, model } = modelInfo;
   const requestStartTime = Date.now();
-  const traceId = "tr_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2,12);
+  const traceId = "tr_" + randomUUID();
   // Stable per-session color so all lines of one CLI conversation share a tag
   const sessionSeed = (() => {
     try {
@@ -545,7 +546,11 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
       headers: providerResponse.headers,
     });
   }
-  const capturedCtx = { ...sharedCtx, traceContext: { ...sharedCtx.traceContext, streamCapture } };
+  const streamTerminalState = { status: "pending" };
+  const capturedCtx = {
+    ...sharedCtx,
+    traceContext: { ...sharedCtx.traceContext, streamCapture, streamTerminalState },
+  };
   const { onStreamComplete, streamDetailId } = buildOnStreamComplete(capturedCtx);
   return handleStreamingResponse({ ...capturedCtx, providerResponse, sourceFormat, targetFormat: providerResponseFormat, userAgent, reqLogger, toolNameMap, customToolNames, streamController, onStreamComplete, streamDetailId, credentials });
 }

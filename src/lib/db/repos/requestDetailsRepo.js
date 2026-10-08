@@ -67,6 +67,10 @@ async function getObservabilityConfig() {
 let writeBuffer = [];
 let flushTimer = null;
 let isFlushing = false;
+let retryDelayMs = 1000;
+let retryScheduled = false;
+let droppedDiagnostics = 0;
+const MAX_QUEUED_DETAILS = 256;
 
 function sanitizeHeaders(headers) {
   if (!headers || typeof headers !== "object") return {};
@@ -100,12 +104,13 @@ async function flushToDatabase() {
   if (isFlushing) return;
   if (writeBuffer.length === 0) return;
   isFlushing = true;
+  let items = null;
   try {
-    // Drain entire buffer (loop in case more pushed during await)
+    // Bounded transactions preserve order without monopolizing the database.
     while (writeBuffer.length > 0) {
-      const items = writeBuffer.splice(0, writeBuffer.length);
-      const db = await getAdapter();
       const config = await getObservabilityConfig();
+      items = writeBuffer.splice(0, Math.min(100, Math.max(1, config.batchSize)));
+      const db = await getAdapter();
 
       await db.transaction(async (tx) => {
         for (const item of items) {
@@ -137,7 +142,7 @@ async function flushToDatabase() {
           };
 
           await tx.run(
-            `INSERT INTO requestDetails(id, timestamp, provider, model, connectionId, status, data) VALUES(?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET timestamp = excluded.timestamp, provider = excluded.provider, model = excluded.model, connectionId = excluded.connectionId, status = excluded.status, data = excluded.data`,
+            `INSERT INTO requestDetails(id, timestamp, provider, model, connectionId, status, data) VALUES(?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET timestamp = excluded.timestamp, provider = excluded.provider, model = excluded.model, connectionId = excluded.connectionId, status = excluded.status, data = excluded.data WHERE (excluded.status <> 'pending' OR COALESCE(requestDetails.status, '') NOT IN ('success', 'error'))`,
             [record.id, record.timestamp, record.provider, record.model, record.connectionId, record.status, stringifyJson(record)]
           );
         }
@@ -150,9 +155,24 @@ async function flushToDatabase() {
           );
         }
       });
+      items = null; // This batch committed; never retry it.
+      retryDelayMs = 1000;
     }
   } catch (e) {
-    console.error("[requestDetailsRepo] Batch write failed:", e);
+    // A failed transaction rolls back: restore rows before later requests.
+    // Trigger an exponential retry even when no additional request arrives.
+    if (items?.length) writeBuffer.unshift(...items);
+    retryDelayMs = Math.min(60000, retryDelayMs * 2);
+    console.error("[requestDetailsRepo] Batch write failed (retry queued):", redactTracePayload(e?.message || String(e)));
+    if (!flushTimer) {
+      retryScheduled = true;
+      flushTimer = setTimeout(() => {
+        flushTimer = null;
+        retryScheduled = false;
+        void flushToDatabase();
+      }, retryDelayMs);
+      flushTimer.unref?.();
+    }
   } finally {
     isFlushing = false;
   }
@@ -162,7 +182,30 @@ export async function saveRequestDetail(detail) {
   const config = await getObservabilityConfig();
   if (!config.enabled) {return;}
 
-  writeBuffer.push(detail);
+  // Bound raw prompts/images *before* queuing. Waiting for database writes
+  // must never hold full 100MB request bodies or OAuth credentials in memory.
+  const sanitized = redactTracePayload(detail);
+  for (const field of ["request", "providerRequest", "providerResponse", "response"]) {
+    if (sanitized[field] !== undefined) sanitized[field] = truncateField(sanitized[field], config.maxJsonSize);
+  }
+  if (sanitized.trace?.stages) {
+    sanitized.trace.stages = sanitized.trace.stages.map(stage => ({
+      ...stage,
+      data: stage.captured ? truncateField(stage.data, config.maxJsonSize) : null,
+    }));
+  }
+  writeBuffer.push(sanitized);
+  if (writeBuffer.length > MAX_QUEUED_DETAILS) {
+    const excess = writeBuffer.length - MAX_QUEUED_DETAILS;
+    writeBuffer.splice(0, excess);
+    droppedDiagnostics += excess;
+    if (droppedDiagnostics === excess || droppedDiagnostics % 100 === 0) {
+      console.warn("[requestDetailsRepo] Database backlog overflow; dropped diagnostic records:", droppedDiagnostics);
+    }
+  }
+
+  // Respect exponential backoff when the DB is unavailable.
+  if (retryScheduled) return;
 
   // Trigger immediate flush if batch threshold reached.
   // flushToDatabase() drains entire buffer in a loop, so all pushes during await are persisted.

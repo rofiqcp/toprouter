@@ -119,3 +119,9 @@ database.json.*
 
 # Standalone observability build smoke-test output
 /.next-trace-check/
+
+# Isolated P0 release-candidate build (never commit generated output)
+/.next-p0-check/
+
+# Isolated production-compatible P0 build
+/.next-p0-prod/
