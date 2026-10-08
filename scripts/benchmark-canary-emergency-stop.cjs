@@ -9,7 +9,7 @@ if(!backend||backend.pm2_env.status!=="online")throw Error("Backend not online")
 const copied={};
 for(const [k,v] of Object.entries(backend.pm2_env))
  if(/^[A-Z][A-Z0-9_]*$/.test(k)&&(typeof v==="string"||typeof v==="number"))copied[k]=String(v);
-if(!copied.JWT_SECRET||!copied.DATABASE_URL)throw Error("Missing live JWT or database config; refusing dangerous restart");
+if(!copied.DATABASE_URL)throw Error("Missing live database configuration; refusing dangerous restart");
 console.log("CURRENT_MODE",copied.TOPROUTER_SMART_ROUTING_MODE,"BENCHMARK",copied.TOPROUTER_BENCHMARK_ROUTING_MODE,
  "CANARY",copied.TOPROUTER_BENCHMARK_CANARY_PERCENT);
 if(!process.argv.includes("--stop")){console.log("DRY_RUN: no changes. Use --stop to force shadow and 0% canary.");process.exit(0);}

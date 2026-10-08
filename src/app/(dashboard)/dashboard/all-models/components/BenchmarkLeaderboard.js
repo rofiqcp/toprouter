@@ -1,6 +1,6 @@
 "use client";
 import {useCallback,useEffect,useState} from "react";
-const profiles=[["streaming","Streaming (TTFT/TPS)"],["latency","Latency / non-stream"],["stability","Stability"],["quality","JSON conformance"]];
+const profiles=[["streaming","Streaming (TTFT/TPS)"],["latency","Latency / non-stream"],["stability","Stability"],["quality","Objective tasks"],["tool","Tool calling"]];
 const order=[["balanced","Balanced"],["fastest","Fastest"],["reliable","Most reliable"],["cheapest","Cheapest"],["latency","P95 latency"],["tps","Output TPS"],["quality","Functional conformance"]];
 const fmt=(value,unit="")=>typeof value==="number"&&Number.isFinite(value)?value.toLocaleString(undefined,{maximumFractionDigits:3})+unit:"—";
 export default function BenchmarkLeaderboard(){
@@ -39,7 +39,7 @@ export default function BenchmarkLeaderboard(){
   </div>
   <div className="flex flex-wrap items-center gap-2">
    <select aria-label="Benchmark profile" value={profile} onChange={e=>{const profile=e.target.value;setProfile(profile);
-     setOutputCap(({latency:64,streaming:128,stability:64,quality:96})[profile]||128);
+     setOutputCap(({latency:64,streaming:128,stability:64,quality:96,tool:96})[profile]||128);
      if(profile!=="stability")setConcurrency(1);setOffset(0);setSelected(null)}} className="rounded border border-border bg-card p-2 text-xs">
     {profiles.map(([id,name])=><option key={id} value={id}>{name}</option>)}
    </select>
@@ -48,7 +48,7 @@ export default function BenchmarkLeaderboard(){
    </select>
    <select aria-label="Leaderboard protocol" value={protocol} onChange={e=>{setProtocol(e.target.value);setOffset(0)}}
      className="rounded border border-border bg-card p-2 text-xs">
-    <option value="chat">OpenAI Chat</option><option value="responses">OpenAI Responses</option>
+    <option value="chat">OpenAI Chat</option><option value="responses">OpenAI Responses</option><option value="anthropic">Anthropic Messages</option><option value="gemini">Gemini Content</option>
    </select>
    <select aria-label="Leaderboard concurrency" value={concurrency} onChange={e=>{setConcurrency(Number(e.target.value));setOffset(0)}}
      className="rounded border border-border bg-card p-2 text-xs">

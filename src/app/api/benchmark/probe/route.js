@@ -16,7 +16,11 @@ export async function POST(request){
   if(model.length>300||!model.includes("/"))return NextResponse.json({error:"Invalid model"},{status:400,headers:privateHeaders});
   const profile=String(body.profile||"streaming");
   const protocol=String(body.protocol||"chat");
-  if(!["chat","responses"].includes(protocol))return NextResponse.json({error:"Unsupported live benchmark protocol"},{status:400,headers:privateHeaders});
+  if(!["chat","responses","anthropic","gemini"].includes(protocol))return NextResponse.json({error:"Unsupported live benchmark protocol"},{status:400,headers:privateHeaders});
+  if(["anthropic","gemini"].includes(protocol)&&profile==="streaming")
+   return NextResponse.json({error:"Native stream benchmarking unavailable; use latency/stability/quality"},{status:400,headers:privateHeaders});
+  if(profile==="tool"&&protocol!=="chat")
+   return NextResponse.json({error:"Tool benchmark requires chat protocol"},{status:400,headers:privateHeaders});
   if(!BENCH_PROFILES[profile])return NextResponse.json({error:"Invalid profile"},{status:400,headers:privateHeaders});
   const maxOutputTokens=Math.min(256,Math.max(16,Number(body.maxOutputTokens)||128));
   const [provider,...rest]=model.split("/");

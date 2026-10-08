@@ -158,3 +158,6 @@ database.json.*
 /.next-p2-complete-prod/
 
 /.qa-p2-complete/
+
+/.next-p2-v3-prod/
+/.qa-p2-v3/

@@ -25,7 +25,11 @@ export async function createJob(type,options={}){
   safe.concurrency=[1,2,4].includes(Number(options.concurrency))?Number(options.concurrency):1;
   if(safe.maxModels*safe.repeats>safe.maxRequests)
    throw Error("Selected models x repeats exceeds maximum paid requests");
-  safe.protocol=["chat","responses"].includes(options.protocol)?options.protocol:"chat";
+  safe.protocol=["chat","responses","anthropic","gemini"].includes(options.protocol)?options.protocol:"chat";
+  if(["anthropic","gemini"].includes(safe.protocol)&&safe.profile==="streaming")
+   throw Error("Native Anthropic/Gemini live streaming conformance is not yet supported by benchmark probes");
+  if(safe.profile==="tool"&&safe.protocol!=="chat")
+   throw Error("Tool calling benchmark requires the Chat Completions protocol");
   safe.seed=Math.max(0,Math.min(999999,Number(options.seed)||20261009));
   safe.dryRun=false;
  }

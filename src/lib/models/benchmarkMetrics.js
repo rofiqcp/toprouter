@@ -1,11 +1,12 @@
 // P2 benchmark statistics: homogeneous workloads, no rank for missing metrics.
 // v1 deliberately measures availability/performance, NOT general model intelligence.
-export const BENCH_VERSION="p2-bench-v2";
+export const BENCH_VERSION="p2-bench-v3";
 export const BENCH_PROFILES=Object.freeze({
  latency:{prompt:"Respond with exactly the word READY.",maxOutputTokens:64,stream:false,quality:false},
  streaming:{prompt:"Write a concise explanation of how to make a paper airplane in three steps.",maxOutputTokens:128,stream:true,quality:false},
  stability:{prompt:"Reply with the word READY.",maxOutputTokens:64,stream:false,quality:false},
- quality:{prompt:"Reply with only a valid JSON object containing a boolean key named ready whose value is true.",maxOutputTokens:96,stream:false,quality:true}
+ quality:{prompt:"Reply with only a valid JSON object containing a boolean key named ready whose value is true.",maxOutputTokens:96,stream:false,quality:true},
+ tool:{prompt:"Call the add function with a=2 and b=3. Do not provide a normal text answer.",maxOutputTokens:96,stream:false,quality:true}
 });
 export const BENCH_WEIGHTS=Object.freeze({
  balanced:{reliability:40,ttft:20,tps:20,p95:10,cost:10},
@@ -31,7 +32,7 @@ export function scoreAggregate(a,mode="balanced"){
  // with streaming candidate scores. JSON evaluation tests objective tasks only.
  if(a.profile==="latency")weights={reliability:40,p95:45,cost:15};
  if(a.profile==="stability")weights={reliability:70,p95:30};
- if(a.profile==="quality")weights={reliability:30,quality:70};
+ if(a.profile==="quality"||a.profile==="tool")weights={reliability:30,quality:70};
  const fields={
   reliability:valid(a.successRate)?100*a.successRate:null,
   quality:valid(a.qualityAccuracy)?100*a.qualityAccuracy:null,
@@ -75,7 +76,7 @@ export function aggregateSamples(samples,{profile="streaming",modelId=null}={}){
   chunkCount:Math.round(numbers("chunkCount").reduce((a,b)=>a+b,0)),
   throughputRequestsPerSecond:null,
   estimatedCostUsd:totalCost,costPer1kOutputUsd:totalCost!==null&&totalOutput>0?round(totalCost*1000/totalOutput,8):null,
-  qualityAccuracy:profile==="quality"&&attempts?round(rows.filter(x=>x.qualityPass===true).length/attempts,4):null,
+  qualityAccuracy:["quality","tool"].includes(profile)&&attempts?round(rows.filter(x=>x.qualityPass===true).length/attempts,4):null,
   qualityCaseCount:profile==="quality"?new Set(rows.map(x=>x.caseId).filter(Boolean)).size:0,
   measuredAt:new Date().toISOString(),
   confidence:attempts>=20&&successes>=15?"rankable":attempts>=5?"provisional":"insufficient",

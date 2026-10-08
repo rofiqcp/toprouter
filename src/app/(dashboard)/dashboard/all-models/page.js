@@ -10,6 +10,8 @@ export default function AllModelsPage(){
  const [benchModels,setBenchModels]=useState(1),[benchMaxOutput,setBenchMaxOutput]=useState(128);
  const [benchConcurrency,setBenchConcurrency]=useState(1),[benchSelected,setBenchSelected]=useState("");
  const [benchProtocol,setBenchProtocol]=useState("chat");
+ const [maintenance,setMaintenance]=useState(null),[providerHealth,setProviderHealth]=useState(null);
+ const [preflight,setPreflight]=useState(null);
  const [benchMaxRequests,setBenchMaxRequests]=useState(20),[benchMaxUsd,setBenchMaxUsd]=useState(3);
  const load=useCallback(async()=>{
   try{
@@ -20,6 +22,25 @@ export default function AllModelsPage(){
    setModels(md.models||[]);setTotal(md.total||0);setJobs(jd.jobs||[]);
   }catch(e){setError(e.message)}},[query,offset,sort]);
  useEffect(()=>{queueMicrotask(load);const t=setInterval(load,3500);return()=>clearInterval(t)},[load]);
+ useEffect(()=>{let live=true;
+  Promise.all([
+   fetch("/api/benchmark/maintenance",{cache:"no-store"}).then(r=>r.ok?r.json():null),
+   fetch("/api/benchmark/health",{cache:"no-store"}).then(r=>r.ok?r.json():null)
+  ]).then(([m,h])=>{if(live){setMaintenance(m);setProviderHealth(h)}}).catch(()=>{});
+  return()=>{live=false};
+ },[]);
+ async function saveMaintenance(){
+  if(!maintenance)return;
+  const intervalHours=Number(maintenance.intervalHours),enabled=maintenance.enabled===true;
+  if(enabled&&!window.confirm("Enable scheduled provider catalog discovery every "+intervalHours+" hours? No AI inference, but provider list APIs may have limits."))return;
+  try{
+   const r=await fetch("/api/benchmark/maintenance",{method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({enabled,intervalHours})});
+   const data=await r.json();
+   if(!r.ok)throw Error(data.error||"Unable to save schedule");
+   setMaintenance(data);
+  }catch(e){setError(e.message)}
+ }
  async function action(type){
   const messages={
    "import-all":"Import models from every active provider? This does not publish them on the public endpoint.",
@@ -41,6 +62,21 @@ export default function AllModelsPage(){
    const d=await r.json();if(!r.ok)throw Error(d.error||"Could not queue job");await load();
   }catch(e){setError(e.message)}finally{setBusy("")}
  }
+ async function inspectEstimate(){
+  setBusy("preflight");setError("");
+  try{
+   const r=await fetch("/api/benchmark/preflight",{
+    method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({profile:benchProfile,protocol:benchProtocol,maxModels:benchModels,
+     repeats:benchRepeats,maxOutputTokens:benchMaxOutput,
+     modelIds:benchSelected.split(/[\n,]+/).map(x=>x.trim()).filter(Boolean)})
+   });
+   const data=await r.json();
+   if(!r.ok)throw Error(data.error||"Unable to review configured pricing");
+   setPreflight(data);
+  }catch(e){setError(e.message);setPreflight(null)}
+  finally{setBusy("")}
+ }
  async function changeJob(id,operation){
   const r=await fetch("/api/model-jobs/"+encodeURIComponent(id),{method:"POST",headers:{"Content-Type":"application/json"},
    body:JSON.stringify({action:operation})});
@@ -61,14 +97,35 @@ export default function AllModelsPage(){
      onChange={e=>setMaxModels(Math.max(1,Math.min(10000,Number(e.target.value)||1)))}
      className="w-24 rounded border border-border bg-transparent px-2 py-1.5 text-text-main"/>
    </label>
+  <section className="rounded-xl border border-border bg-card p-3 space-y-2" aria-label="Catalog Maintenance">
+    <h2 className="text-sm font-semibold">Catalog freshness &amp; provider health</h2>
+    {providerHealth&&<p className="text-xs text-text-muted">Providers: {providerHealth.totals?.providers} ·
+      Models: {providerHealth.totals?.models} · Stale (7d): {providerHealth.totals?.staleModels} ·
+      Rate-limited accounts: {providerHealth.totals?.limitedAccounts} ·
+      Models cooling down: {providerHealth.totals?.cooldownModels}.
+      These are locally observed states, not upstream quota balances.</p>}
+    {maintenance&&<div className="flex flex-wrap items-center gap-3 text-xs">
+      <label className="flex items-center gap-2">
+       <input aria-label="Enable scheduled catalog refresh" type="checkbox" checked={maintenance.enabled}
+        onChange={e=>setMaintenance({...maintenance,enabled:e.target.checked})}/> Enable scheduled catalog refresh
+      </label>
+      <select aria-label="Catalog refresh interval" value={maintenance.intervalHours}
+       onChange={e=>setMaintenance({...maintenance,intervalHours:Number(e.target.value)})}
+       className="rounded border border-border bg-card p-2">
+       {[6,12,24,48,72,168].map(h=><option key={h} value={h}>{h} hours</option>)}
+      </select>
+      <button type="button" onClick={saveMaintenance} className="rounded border border-border px-3 py-2">Save schedule</button>
+      <span className="text-text-muted">Default OFF; import metadata only, never paid Test All or Benchmark All</span>
+    </div>}
+  </section>
   <section className="rounded-xl border border-border bg-card p-3 space-y-3" aria-label="Benchmark Jobs">
     <h2 className="font-semibold text-sm">Benchmark All — paid, bounded measurement</h2>
     <div className="flex flex-wrap gap-3 text-xs">
      <label>Profile <select aria-label="Benchmark job profile" value={benchProfile} onChange={e=>{const p=e.target.value;setBenchProfile(p);
-        setBenchMaxOutput(({latency:64,streaming:128,stability:64,quality:96})[p]||128);
+        setBenchMaxOutput(({latency:64,streaming:128,stability:64,quality:96,tool:96})[p]||128);
         if(p!=="stability")setBenchConcurrency(1)}} className="block rounded border border-border bg-card p-2 mt-1">
       <option value="streaming">Streaming (TTFT/TPS)</option><option value="latency">Latency</option>
-      <option value="stability">Stability</option><option value="quality">JSON conformance</option>
+      <option value="stability">Stability</option><option value="quality">Objective task conformance</option><option value="tool">Tool calling</option>
      </select></label>
      {[[benchModels,setBenchModels,"Models",1,12],[benchRepeats,setBenchRepeats,"Repeats / model",5,50],
        [benchMaxOutput,setBenchMaxOutput,"Output cap / request",16,256],
@@ -82,7 +139,7 @@ export default function AllModelsPage(){
       <label>Protocol <select aria-label="Benchmark job protocol" value={benchProtocol}
         onChange={e=>setBenchProtocol(e.target.value)}
         className="mt-1 block rounded border border-border bg-card p-2">
-        <option value="chat">OpenAI Chat</option><option value="responses">OpenAI Responses</option>
+        <option value="chat">OpenAI Chat</option><option value="responses">OpenAI Responses</option><option value="anthropic">Anthropic Messages</option><option value="gemini">Gemini Content</option>
        </select></label>
       <label>Stability concurrency <select aria-label="Benchmark concurrency" value={benchConcurrency}
        onChange={e=>setBenchConcurrency(Number(e.target.value))}
@@ -98,12 +155,28 @@ export default function AllModelsPage(){
       </label>
     </div>
     <p className="text-xs text-text-muted">Total planned requests: {(benchSelected.trim()?benchSelected.split(/[\n,]+/).filter(Boolean).length:benchModels)*benchRepeats}. Requires explicit confirmation. Usage and pricing can be missing, so USD cap is an estimate, not a guaranteed provider charge. Unverified models never receive a fabricated score.</p>
+    <button type="button" className="mr-2 rounded-lg border border-border px-3 py-2 text-xs"
+      onClick={inspectEstimate} disabled={!!busy}>Review Model &amp; Cost Estimate</button>
     <button type="button" disabled={!!busy||(benchSelected.trim()?benchSelected.split(/[\n,]+/).filter(Boolean).length:benchModels)*benchRepeats>benchMaxRequests}
       onClick={()=>action("benchmark-all")}
       className="rounded-lg bg-primary px-3 py-2 text-xs text-white disabled:opacity-40">
       {busy==="benchmark-all"?"Queueing...":"Benchmark All"}
     </button>
    </section>
+  {preflight&&<div role="status" className="space-y-2 rounded-lg border border-border p-3 text-xs">
+   <strong>Preflight (no inference): {preflight.plannedRequests} requests;
+     {preflight.pricedModels}/{preflight.selected} price cards known;
+     configured-price estimate USD {preflight.estimatedUsdConfiguredPrices}</strong>
+   <p className="text-text-muted">Assumes {preflight.inputTokensAssumed} input tokens/request.
+     Not a guaranteed provider billing cap.</p>
+   <div className="max-h-40 overflow-auto">
+    {(preflight.items||[]).map(x=><p key={x.modelId} className="border-b border-border/50 py-1">
+     {x.modelId}: {x.compatible?"Eligible":"Unsupported"}; {x.stale?"Stale catalog":"Recent catalog"};
+     {x.estimatedUsdTotal===null?"Price unknown":"Est. USD "+x.estimatedUsdTotal}
+    </p>)}
+   </div>
+   {(preflight.warnings||[]).map((w,i)=><p key={i} className="text-amber-600">{w}</p>)}
+  </div>}
   <p className="text-xs text-text-muted">Import creates catalog snapshots, not published routes. Test All is sequential, sends real inference and requires confirmation. Delete does not remove provider credentials.</p>
   {error&&<p role="alert" className="rounded border border-red-500/40 p-3 text-xs text-red-400">{error}</p>}
   <section className="rounded-xl border border-border bg-card p-4">

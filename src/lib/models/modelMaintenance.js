@@ -1,0 +1,34 @@
+import {modelDb} from "./modelControl.js";
+let init;
+const now=()=>Date.now();
+async function store(){
+ if(!init)init=(async()=>{
+  const db=await modelDb();
+  await db.exec("CREATE TABLE IF NOT EXISTS modelmaintenanceconfig(id TEXT PRIMARY KEY,enabled INTEGER NOT NULL,intervalhours INTEGER NOT NULL,nextatms TEXT NOT NULL,updatedat TEXT NOT NULL)");
+  return db;
+ })().catch(e=>{init=null;throw e});
+ return init;
+}
+export async function readMaintenance(){
+ const db=await store(),row=await db.get("SELECT * FROM modelmaintenanceconfig WHERE id='catalog'");
+ return {enabled:!!row?.enabled,intervalHours:Number(row?.intervalhours||24),
+  nextAtMs:Number(row?.nextatms||0),
+  note:"Automatic catalog refresh only retrieves model lists; paid benchmark jobs are never scheduled automatically."};
+}
+export async function configureMaintenance({enabled=false,intervalHours=24}={}){
+ const valid=[6,12,24,48,72,168];
+ if(!valid.includes(Number(intervalHours)))throw Error("Catalog refresh interval must be 6, 12, 24, 48, 72 or 168 hours");
+ const db=await store(),at=now(),next=at+Number(intervalHours)*3600_000;
+ await db.run("INSERT INTO modelmaintenanceconfig(id,enabled,intervalhours,nextatms,updatedat) VALUES('catalog',?,?,?,?) ON CONFLICT(id) DO UPDATE SET enabled=excluded.enabled,intervalhours=excluded.intervalhours,nextatms=excluded.nextatms,updatedat=excluded.updatedat",
+ [enabled===true?1:0,Number(intervalHours),String(next),new Date(at).toISOString()]);
+ return readMaintenance();
+}
+export async function claimDueMaintenance(){
+ const db=await store(),cfg=await readMaintenance(),at=now();
+ if(!cfg.enabled||cfg.nextAtMs>at)return false;
+ const active=await db.get("SELECT COUNT(*) AS n FROM modeljobs WHERE state IN ('queued','running','paused','pausing','cancelling')");
+ if(Number(active?.n)>0)return false;
+ const change=await db.run("UPDATE modelmaintenanceconfig SET nextatms=?,updatedat=? WHERE id='catalog' AND enabled=1 AND nextatms<=?",
+ [String(at+cfg.intervalHours*3600_000),new Date(at).toISOString(),String(at)]);
+ return change.changes===1;
+}

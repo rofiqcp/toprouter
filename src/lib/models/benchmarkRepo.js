@@ -8,7 +8,7 @@ const num=x=>x===null||x===undefined||!Number.isFinite(Number(x))?null:Number(x)
 const parse=x=>{try{return typeof x==="string"?JSON.parse(x):x||{}}catch{return {}}};
 const workload=({profile,concurrency=1,maxOutputTokens=128,protocol="chat"})=>
  profile+":c"+(profile==="stability"?concurrency:1)+":out"+maxOutputTokens+
- ":"+protocol+(profile==="quality"?":"+QUALITY_SUITE_VERSION:"");
+ ":"+protocol+(profile==="quality"?":"+QUALITY_SUITE_VERSION:profile==="tool"?":function-add-v1":"");
 
 export async function benchmarkDb(){
  if(!init)init=(async()=>{

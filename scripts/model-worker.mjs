@@ -5,7 +5,8 @@ import { SignJWT } from "jose";
 import { getProviderConnections } from "../src/lib/db/repos/connectionsRepo.js";
 import { inferCatalogModelKind } from "../src/shared/utils/modelTestResult.js";
 import { modelDb,saveCatalogBatch,saveCatalogTest,deleteCatalog } from "../src/lib/models/modelControl.js";
-import { acquireJob,heartbeat,updateJob,saveJobItem,nextJobItem,finishJobItem } from "../src/lib/models/modelJobs.js";
+import { acquireJob,heartbeat,updateJob,saveJobItem,nextJobItem,finishJobItem,createJob } from "../src/lib/models/modelJobs.js";
+import {claimDueMaintenance} from "../src/lib/models/modelMaintenance.js";
 import {createHash} from "node:crypto";
 import {BENCH_PROFILES} from "../src/lib/models/benchmarkMetrics.js";
 import {QUALITY_TASKS,QUALITY_SUITE_VERSION} from "../src/lib/models/benchmarkQuality.js";
@@ -118,6 +119,13 @@ async function processItem(job,item){
    await recordBenchmarkBatch({runId,index,concurrency:parallel,samples:measurements,
     elapsedMs:performance.now()-batchStart});
    index+=batch.length;
+   // Honor Pause/Cancel at the next safe batch boundary. Already dispatched
+   // probes have completed and been checkpointed; never abandon/replay a paid call.
+   const latest=await heartbeat(job.id,workerId);
+   if(latest?.state==="pausing"||latest?.state==="cancelling")
+    return {deferred:true,operation:latest.state};
+   if(latest?.leaseowner!==workerId)
+    return {deferred:true,operation:"lease-lost"};
    await sleep(200);
   }
   const summary=await summarizeRun({runId,modelId:item.modelid,profile});
@@ -154,6 +162,20 @@ async function execute(job){
    let result;
    try{result=await processItem(job,item);}
    catch(error){result={ok:false,error:String(error.message||error).slice(0,180)};}
+   if(result?.deferred){
+    // Paused work becomes queued, but readRunSamples skips completed paid calls
+    // after Resume. Cancelled work stays stopped; it is never re-enqueued.
+    if(result.operation==="pausing"){
+     await db.run("UPDATE modeljobitems SET state='queued',updatedat=? WHERE id=?",
+      [new Date().toISOString(),item.id]);
+     await updateJob(job.id,workerId,{state:"paused"});
+    }else if(result.operation==="cancelling"){
+     await db.run("UPDATE modeljobitems SET state='failed',error='Cancelled by operator',updatedat=? WHERE id=?",
+      [new Date().toISOString(),item.id]);
+     await updateJob(job.id,workerId,{state:"cancelled"});
+    }
+    return;
+   }
    await finishJobItem(item.id,result);
    const totals=await db.get("SELECT COUNT(*) AS total,SUM(CASE WHEN state='success' THEN 1 ELSE 0 END) AS passed,SUM(CASE WHEN state='failed' THEN 1 ELSE 0 END) AS failed FROM modeljobitems WHERE jobid=?",[job.id]);
    await updateJob(job.id,workerId,{completed:Number(totals.passed||0)+Number(totals.failed||0),
@@ -178,8 +200,16 @@ async function execute(job){
 async function main(){
  console.log("[model-worker] Starting",workerId.slice(0,21));
  await modelDb();
+ let nextScheduleCheck=0;
  while(true){
   try{
+   if(Date.now()>=nextScheduleCheck){
+    nextScheduleCheck=Date.now()+60000;
+    if(await claimDueMaintenance()){
+     await createJob("import-all",{maxModels:10000});
+     console.log("[model-worker] User-enabled catalog refresh queued; no paid inference");
+    }
+   }
    const job=await acquireJob(workerId);
    if(job)await execute(job);else await sleep(2000);
   }catch(error){console.error("[model-worker]",String(error.message||error).slice(0,180));await sleep(5000);}
