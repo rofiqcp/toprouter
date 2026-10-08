@@ -114,3 +114,24 @@ test("P1 All Models latency and test-status sorting works",async()=>{
  const healthy=await modelCatalog({provider:"rank-test",sort:"status"});
  assert.deepEqual(healthy.models.map(x=>x.id),[b,a]);
 });
+
+test("P1 HTTP 200 SSE error event is counted as failure, not success",async()=>{
+ const id="qa/stream-error";
+ const strict=cooldownPolicy({enabled:true,durationSeconds:7,threshold:1});
+ const payload=["event: error",'data: {"error":{"message":"upstream unavailable"}}',"",""].join(String.fromCharCode(10));
+ const response=await handleComboChat({
+  body:{messages:[{role:"user",content:"hi"}]},models:[id],
+  comboName:"sseErrorQA",comboStrategy:"fallback",autoSwitch:false,log,
+  cooldownPolicy:strict,
+  handleSingleModel:async()=>new Response(new ReadableStream({
+   start(controller){controller.enqueue(new TextEncoder().encode(payload));controller.close();}
+  }),{status:200,headers:{"content-type":"text/event-stream"}})
+ });
+ assert.equal(response.status,200);
+ assert.equal(await response.text(),payload,"SSE bytes must remain unchanged");
+ for(let i=0;i<25;i++){
+  if((await readHealth(id)).state==="cooldown")break;
+  await new Promise(r=>setTimeout(r,20));
+ }
+ assert.equal((await readHealth(id)).state,"cooldown");
+});

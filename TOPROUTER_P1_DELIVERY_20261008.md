@@ -10,6 +10,7 @@ Public UI: https://ai.otomasi.app/dashboard/all-models
 - All Models sidebar below Combos: global imported catalog with search, sorted lists (provider/model/test status/latency/last test), pagination 100/page, responsive desktop/mobile.
 - Bulk Import All/Test All/Delete All (Imported)/Deactivate All/Activate All. Delete only affects the imported catalog; never provider credentials or native/static catalog entries.
 - Durable single PM2 model-worker service: PostgreSQL jobs and items, lease and heartbeat, sequential model tests, pause/resume/cancel, recovery after process restart. In-flight paid requests are not replayed automatically.
+- Streamed HTTP 200 responses containing explicit event: error or top-level SSE data.error are treated as model failures at stream completion. An already emitted response cannot be replayed automatically.
 - Security: session authentication and origin checks for bulk mutation APIs. Model testing POST routes require signed dashboard session after final secured frontend cutover.
 - Controlled deployment preserving live PM2 settings and existing API keys, backed by PostgreSQL pg_dump private 0600 archive.
 
@@ -20,8 +21,8 @@ Unsuccessful connections reported legitimate upstream HTTP 400/401/404, unsuppor
 Import All can be repeated to refresh the catalog, using operator-selected max connection count.
 
 ## Verified testing
-- P1 unit tests 10/10 passed, including concurrent cooldown count, half-open single probe, SSE completed success, CSRF, and sorting.
-- Combined Node regressions 28/28 and combo Vitest 11/11 passed; isolated request trace E2E 18/18 passed in earlier P1 testing, and final isolated rerun 14/14 passed.
+- P1 unit tests 11/11 passed, including concurrent cooldown count, half-open single probe, successful stream flush, HTTP 200 SSE error events, CSRF, and sorting.
+- Combined Node regressions 29/29 and combo Vitest 11/11 passed; isolated request trace E2E 18/18 passed in earlier P1 testing, and final isolated rerun 14/14 passed.
 - Synthetic actual worker process: Import All one fake account yields 3 models; Test All 3/3 sequential with max concurrency one; Pause, stop process, restart, Resume and no duplicate paid request all passed.
 - Playwright live 28 routes: all HTTP 200, no redirect to login, no page-wide horizontal overflow. A single sporadic Chromium ERR_SOCKET_NOT_CONNECTED resource warning occurred on the first Dashboard load in one run; 6/6 focused recheck was clean, including All Models and Combos controls.
 - Live health and model listing HTTP 200; unauthenticated private All Models/job/health/keys APIs HTTP 401. Final secured deployment also checks anonymous POST /api/models/test and provider test-models return HTTP 401.

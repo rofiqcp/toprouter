@@ -42,9 +42,35 @@ function markStreamOnCompletion(result,model,policy){
    void noteModel(model,{ok:true},policy);
    return result;
  }
+ let pending="",upstreamError=false;
+ const decoder=new TextDecoder();
+ // Inspect only bounded SSE framing; never log/store or modify user payload.
+ const inspect=(frame)=>{
+  const lines=frame.split(/\r?\n/);
+  if(lines.some(line=>/^event:\s*error\s*$/i.test(line)))upstreamError=true;
+  const data=lines.filter(line=>/^data:/i.test(line))
+   .map(line=>line.replace(/^data:\s?/i,"")).join("\n").trim();
+  if(data && data.length<65536){
+   try{
+    const parsed=JSON.parse(data);
+    if(parsed?.error||parsed?.is_error===true)upstreamError=true;
+   }catch{}
+  }
+ };
  const stream=result.body.pipeThrough(new TransformStream({
-  transform(chunk,controller){controller.enqueue(chunk);},
-  flush(){void noteModel(model,{ok:true},policy);}
+  transform(chunk,controller){
+   pending+=decoder.decode(chunk,{stream:true});
+   const events=pending.split(/\r?\n\r?\n/);
+   pending=events.pop()||"";
+   for(const event of events)inspect(event);
+   if(pending.length>65536)pending=pending.slice(-8192);
+   controller.enqueue(chunk);
+  },
+  flush(){
+   if(pending)inspect(pending);
+   void noteModel(model,upstreamError?
+     {ok:false,status:503,reason:"sse-upstream-error"}:{ok:true},policy);
+  }
  }));
  return new Response(stream,{status:result.status,statusText:result.statusText,headers:result.headers});
 }
