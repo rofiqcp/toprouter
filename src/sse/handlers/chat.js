@@ -25,6 +25,7 @@ import { updateProviderCredentials, checkAndRefreshToken } from "../services/tok
 import { getProjectIdForConnection } from "open-sse/services/projectId.js";
 import { stripModelContextMarker } from "open-sse/utils/modelMarkers.js";
 import { saveRequestDetail } from "@/lib/usageDb.js";
+import { traceSnapshot } from "@/lib/observability/trace.js";
 
 /**
  * Handle chat completion request
@@ -45,7 +46,8 @@ export async function handleChat(request, clientRawRequest = null) {
     const url = new URL(request.url);
     clientRawRequest = {
       endpoint: url.pathname,
-      body,
+      // Snapshot before model markers, alias, or middleware mutate body in-place.
+      body: process.env.ENABLE_TRACE_INSPECTION === "true" ? traceSnapshot(body) : body,
       headers: Object.fromEntries(request.headers.entries())
     };
   }

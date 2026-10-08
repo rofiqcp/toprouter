@@ -1,6 +1,8 @@
 // Check if running in Node.js environment (has fs module)
 const isNode = typeof process !== "undefined" && process.versions?.node && typeof window === "undefined";
 
+import { redactTracePayload } from "../../src/lib/observability/trace.js";
+
 // Check if logging is enabled via environment variable (default: false)
 const LOGGING_ENABLED = typeof process !== "undefined" && process.env?.ENABLE_REQUEST_LOGS === 'true';
 
@@ -40,7 +42,7 @@ async function createLogSession(sourceFormat, targetFormat, model) {
   
   try {
     if (!fs.existsSync(LOGS_DIR)) {
-      fs.mkdirSync(LOGS_DIR, { recursive: true });
+      fs.mkdirSync(LOGS_DIR, { recursive: true, mode: 0o700 });
     }
     
     const timestamp = formatTimestamp();
@@ -48,7 +50,7 @@ async function createLogSession(sourceFormat, targetFormat, model) {
     const folderName = `${sourceFormat}_${targetFormat}_${safeModel}_${timestamp}`;
     const sessionPath = path.join(LOGS_DIR, folderName);
     
-    fs.mkdirSync(sessionPath, { recursive: true });
+    fs.mkdirSync(sessionPath, { recursive: true, mode: 0o700 });
     
     return sessionPath;
   } catch (err) {
@@ -63,31 +65,16 @@ function writeJsonFile(sessionPath, filename, data) {
   
   try {
     const filePath = path.join(sessionPath, filename);
-    fs.writeFileSync(filePath, JSON.stringify(data, null, 2));
+    fs.writeFileSync(filePath, JSON.stringify(redactTracePayload(data), null, 2), { mode: 0o600 });
   } catch (err) {
     console.log(`[LOG] Failed to write ${filename}:`, err.message);
   }
 }
 
-// Mask sensitive data in headers (DISABLED - keep full token for testing)
+// File-based diagnostics must never contain authorization headers or bearer tokens.
 function maskSensitiveHeaders(headers) {
-  if (!headers) return {};
-  return { ...headers };
-  
-  // Old masking code (disabled):
-  // const masked = { ...headers };
-  // const sensitiveKeys = ["authorization", "x-api-key", "cookie", "token"];
-  // 
-  // for (const key of Object.keys(masked)) {
-  //   const lowerKey = key.toLowerCase();
-  //   if (sensitiveKeys.some(sk => lowerKey.includes(sk))) {
-  //     const value = masked[key];
-  //     if (value && value.length > 20) {
-  //       masked[key] = value.slice(0, 10) + "..." + value.slice(-5);
-  //     }
-  //   }
-  // }
-  // return masked;
+  const plain = headers && typeof headers.entries === "function" ? Object.fromEntries(headers.entries()) : (headers || {});
+  return redactTracePayload(plain);
 }
 
 // No-op logger when logging is disabled
@@ -180,7 +167,10 @@ export async function createRequestLogger(sourceFormat, targetFormat, model) {
       if (!fs || !sessionPath) return;
       try {
         const filePath = path.join(sessionPath, "5_res_provider.txt");
-        fs.appendFileSync(filePath, chunk);
+        // Chunk boundaries can split a bearer token; don't write raw streaming
+        // fragments to plaintext disk. The trace DB stores a bounded, redacted
+        // assembled preview instead when privileged inspection is enabled.
+        fs.appendFileSync(filePath, '[stream chunk: ' + String(chunk).length + ' chars]\\n', { mode: 0o600 });
       } catch (err) {
         // Ignore append errors
       }
@@ -191,7 +181,10 @@ export async function createRequestLogger(sourceFormat, targetFormat, model) {
       if (!fs || !sessionPath) return;
       try {
         const filePath = path.join(sessionPath, "6_res_openai.txt");
-        fs.appendFileSync(filePath, chunk);
+        // Chunk boundaries can split a bearer token; don't write raw streaming
+        // fragments to plaintext disk. The trace DB stores a bounded, redacted
+        // assembled preview instead when privileged inspection is enabled.
+        fs.appendFileSync(filePath, '[stream chunk: ' + String(chunk).length + ' chars]\\n', { mode: 0o600 });
       } catch (err) {
         // Ignore append errors
       }
@@ -210,7 +203,10 @@ export async function createRequestLogger(sourceFormat, targetFormat, model) {
       if (!fs || !sessionPath) return;
       try {
         const filePath = path.join(sessionPath, "7_res_client.txt");
-        fs.appendFileSync(filePath, chunk);
+        // Chunk boundaries can split a bearer token; don't write raw streaming
+        // fragments to plaintext disk. The trace DB stores a bounded, redacted
+        // assembled preview instead when privileged inspection is enabled.
+        fs.appendFileSync(filePath, '[stream chunk: ' + String(chunk).length + ' chars]\\n', { mode: 0o600 });
       } catch (err) {
         // Ignore append errors
       }
@@ -236,7 +232,7 @@ export function logError(provider, { error, url, model, requestBody }) {
   
   try {
     if (!fs.existsSync(LOGS_DIR)) {
-      fs.mkdirSync(LOGS_DIR, { recursive: true });
+      fs.mkdirSync(LOGS_DIR, { recursive: true, mode: 0o700 });
     }
     
     const date = new Date().toISOString().split("T")[0];

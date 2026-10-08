@@ -1,4 +1,5 @@
 import { getAdapter } from "../driver.js";
+import { redactTracePayload } from "../../observability/trace.js";
 import { parseJson, stringifyJson } from "../helpers/jsonCol.js";
 
 const DEFAULT_MAX_RECORDS = 200;
@@ -32,7 +33,7 @@ async function getObservabilityConfig() {
         maxRecords: envNumber("OBSERVABILITY_MAX_RECORDS", settings.observabilityMaxRecords || DEFAULT_MAX_RECORDS),
         batchSize: envNumber("OBSERVABILITY_BATCH_SIZE", settings.observabilityBatchSize || DEFAULT_BATCH_SIZE),
         flushIntervalMs: envNumber("OBSERVABILITY_FLUSH_INTERVAL_MS", settings.observabilityFlushIntervalMs || DEFAULT_FLUSH_INTERVAL_MS),
-        maxJsonSize: envNumber("OBSERVABILITY_MAX_JSON_SIZE", settings.observabilityMaxJsonSize || 5) * 1024,
+        maxJsonSize: Math.min(512, envNumber("OBSERVABILITY_MAX_JSON_SIZE", settings.observabilityMaxJsonSize || 64)) * 1024,
       };
       cachedConfigTs = Date.now();
       return cachedConfig;
@@ -48,7 +49,7 @@ async function getObservabilityConfig() {
       maxRecords: envNumber("OBSERVABILITY_MAX_RECORDS", settings.observabilityMaxRecords || DEFAULT_MAX_RECORDS),
       batchSize: envNumber("OBSERVABILITY_BATCH_SIZE", settings.observabilityBatchSize || DEFAULT_BATCH_SIZE),
       flushIntervalMs: envNumber("OBSERVABILITY_FLUSH_INTERVAL_MS", settings.observabilityFlushIntervalMs || DEFAULT_FLUSH_INTERVAL_MS),
-      maxJsonSize: envNumber("OBSERVABILITY_MAX_JSON_SIZE", settings.observabilityMaxJsonSize || 50) * 1024,
+      maxJsonSize: Math.min(512, envNumber("OBSERVABILITY_MAX_JSON_SIZE", settings.observabilityMaxJsonSize || 64)) * 1024,
     };
   } catch {
     cachedConfig = {
@@ -87,11 +88,12 @@ function generateDetailId(model) {
 }
 
 function truncateField(obj, maxSize) {
-  const str = JSON.stringify(obj || {});
+  const safe = redactTracePayload(obj || {});
+  const str = JSON.stringify(safe);
   if (str.length > maxSize) {
-    return { _truncated: true, _originalSize: str.length, _preview: str.substring(0, 200) };
+    return { _truncated: true, _originalSize: str.length, _preview: str.slice(0, Math.min(2000, maxSize)) };
   }
-  return obj || {};
+  return safe;
 }
 
 async function flushToDatabase() {
@@ -125,6 +127,13 @@ async function flushToDatabase() {
             providerResponse: truncateField(item.providerResponse, config.maxJsonSize),
             response: truncateField(item.response, config.maxJsonSize),
             pxpipe: item.pxpipe || undefined,
+            trace: item.trace ? {
+              ...item.trace,
+              stages: (item.trace.stages || []).map((stage) => ({
+                ...stage,
+                data: stage.captured ? truncateField(stage.data, config.maxJsonSize) : null,
+              })),
+            } : null,
           };
 
           await tx.run(
@@ -175,6 +184,7 @@ export async function getRequestDetails(filter = {}) {
 
   if (filter.provider) { conds.push("provider = ?"); params.push(filter.provider); }
   if (filter.model) { conds.push("model = ?"); params.push(filter.model); }
+  if (filter.id) { conds.push("id = ?"); params.push(filter.id); }
   if (filter.connectionId) { conds.push("connectionId = ?"); params.push(filter.connectionId); }
   if (filter.status) { conds.push("status = ?"); params.push(filter.status); }
   if (filter.startDate) { conds.push("timestamp >= ?"); params.push(new Date(filter.startDate).toISOString()); }

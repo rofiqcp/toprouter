@@ -1,5 +1,6 @@
 import { saveRequestUsage, appendRequestLog, saveRequestDetail } from "@/lib/usageDb.js";
 import { COLORS } from "../../utils/stream.js";
+import { buildRequestTrace } from "../../../src/lib/observability/trace.js";
 import { canonicalizeUsage } from "../../utils/usageTracking.js";
 
 const OPTIONAL_PARAMS = [
@@ -77,6 +78,21 @@ export function buildRequestDetail(base, overrides = {}) {
     providerResponse: base.providerResponse || null,
     response: base.response || {},
     pxpipe: base.pxpipe || undefined,
+    trace: process.env.ENABLE_TRACE_INSPECTION === "true" ? buildRequestTrace({
+      ...(base.traceContext || {}),
+      provider: base.provider,
+      model: base.model,
+      streaming: base.response?.type === "streaming" || !!base.traceContext?.streaming,
+      upstreamRequest: base.traceContext?.upstreamUrl
+        ? { url: base.traceContext.upstreamUrl, headers: base.traceContext.upstreamHeaders, body: base.providerRequest }
+        : base.providerRequest || null,
+      // Streaming text reconstructed by the transformer is not raw SSE.
+      upstreamResponse: base.traceProviderResponse || (
+        base.response?.type === "streaming" ? null : base.providerResponse
+      ),
+      finalResponse: base.traceClientResponse || base.response,
+      upstreamStatus: base.traceContext?.upstreamStatus ?? base.response?.status ?? null,
+    }) : null,
     status: base.status || "success",
     ...overrides
   };

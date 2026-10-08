@@ -116,3 +116,6 @@ database.json.*
 
 # External LLM gateway source-code research; keep all nested Git repositories local
 /referensi/
+
+# Standalone observability build smoke-test output
+/.next-trace-check/

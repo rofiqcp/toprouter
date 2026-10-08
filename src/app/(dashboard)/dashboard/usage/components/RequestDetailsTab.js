@@ -5,6 +5,7 @@ import Card from "@/shared/components/Card";
 import Button from "@/shared/components/Button";
 import Drawer from "@/shared/components/Drawer";
 import Pagination from "@/shared/components/Pagination";
+import TraceInspector from "./TraceInspector";
 import { cn } from "@/shared/utils/cn";
 import { AI_PROVIDERS, getProviderByAlias } from "@/shared/constants/providers";
 
@@ -110,12 +111,17 @@ export default function RequestDetailsTab() {
   const [loading, setLoading] = useState(false);
   const hasLoadedRef = useRef(false);
   const [selectedDetail, setSelectedDetail] = useState(null);
+  const [traceLoading, setTraceLoading] = useState(false);
+  const [traceError, setTraceError] = useState("");
+  const traceRequestRef = useRef(0);
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const [providers, setProviders] = useState([]);
   const [providerNameCache, setProviderNameCache] = useState(null);
   const [filters, setFilters] = useState({
     provider: "",
     status: "",
+    model: "",
+    id: "",
     startDate: "",
     endDate: ""
   });
@@ -142,6 +148,8 @@ export default function RequestDetailsTab() {
       });
       if (filters.provider) params.append("provider", filters.provider);
       if (filters.status) params.append("status", filters.status);
+      if (filters.model) params.append("model", filters.model.trim());
+      if (filters.id) params.append("id", filters.id.trim());
       if (filters.startDate) params.append("startDate", filters.startDate);
       if (filters.endDate) params.append("endDate", filters.endDate);
 
@@ -175,9 +183,24 @@ export default function RequestDetailsTab() {
     };
   }, [fetchDetails]);
 
-  const handleViewDetail = (detail) => {
+  const handleViewDetail = async (detail) => {
     setSelectedDetail(detail);
     setIsDrawerOpen(true);
+    setTraceError("");
+    setTraceLoading(true);
+    const sequence = ++traceRequestRef.current;
+    try {
+      const response = await fetch("/api/usage/request-details/" + encodeURIComponent(detail.id), {
+        cache: "no-store", credentials: "same-origin",
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Trace tidak dapat dibuka");
+      if (sequence === traceRequestRef.current) setSelectedDetail(result.detail);
+    } catch (error) {
+      if (sequence === traceRequestRef.current) setTraceError(error.message || "Trace gagal dibuka");
+    } finally {
+      if (sequence === traceRequestRef.current) setTraceLoading(false);
+    }
   };
 
   const handlePageChange = (newPage) => {
@@ -194,9 +217,16 @@ export default function RequestDetailsTab() {
   };
 
   const handleClearFilters = () => {
-    setFilters({ provider: "", status: "", startDate: "", endDate: "" });
+    setFilters({ provider: "", status: "", model: "", id: "", startDate: "", endDate: "" });
     setPagination((prev) => ({ ...prev, page: 1 }));
   };
+
+  const succeeded = details.filter(row => row.status === "success").length;
+  const failed = details.filter(row => row.status === "error").length;
+  const pending = details.filter(row => row.status === "pending").length;
+  const avgLatency = details.length
+    ? Math.round(details.reduce((sum, row) => sum + (Number(row.latency?.total) || 0), 0) / details.length)
+    : 0;
 
   return (
     <div className="flex min-w-0 flex-col gap-6">
@@ -207,6 +237,7 @@ export default function RequestDetailsTab() {
             { value: "", label: "All" },
             { value: "success", label: "Success" },
             { value: "error", label: "Failed" },
+            { value: "pending", label: "Streaming" },
           ].map((option) => (
             <button
               key={option.value || "all"}
@@ -252,6 +283,16 @@ export default function RequestDetailsTab() {
           </div>
           
           <div className="flex min-w-0 flex-col gap-2">
+            <label htmlFor="model-filter" className="text-sm font-medium text-text-main">Model</label>
+            <input id="model-filter" value={filters.model} onChange={e => updateFilters({ model: e.target.value })}
+              placeholder="provider/model" className="h-9 min-w-0 rounded-lg border border-black/10 bg-surface px-3 text-sm text-text-main focus:outline-none focus:ring-2 focus:ring-primary/20 dark:border-white/10" />
+          </div>
+          <div className="flex min-w-0 flex-col gap-2">
+            <label htmlFor="trace-id-filter" className="text-sm font-medium text-text-main">Trace ID</label>
+            <input id="trace-id-filter" value={filters.id} onChange={e => updateFilters({ id: e.target.value })}
+              placeholder="tr_..." className="h-9 min-w-0 rounded-lg border border-black/10 bg-surface px-3 font-mono text-xs text-text-main focus:outline-none focus:ring-2 focus:ring-primary/20 dark:border-white/10" />
+          </div>
+          <div className="flex min-w-0 flex-col gap-2">
             <label htmlFor="start-date-filter" className="text-sm font-medium text-text-main">Start Date</label>
             <input
               id="start-date-filter"
@@ -294,6 +335,19 @@ export default function RequestDetailsTab() {
       </Card>
 
       <Card padding="none">
+        <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
+          {[
+            { label: "Berhasil (halaman ini)", value: succeeded },
+            { label: "Gagal (halaman ini)", value: failed },
+            { label: "Streaming aktif", value: pending },
+            { label: "Rata-rata latensi", value: avgLatency + " ms" },
+          ].map(card => (
+            <div key={card.label} className="rounded-lg border border-black/10 bg-black/[0.02] p-3 dark:border-white/10 dark:bg-white/[0.02]">
+              <div className="text-[11px] text-text-muted">{card.label}</div>
+              <div className="mt-1 font-mono text-lg font-semibold text-text-main">{card.value}</div>
+            </div>
+          ))}
+        </div>
         <div className="overflow-x-auto">
           <table className="w-full min-w-[980px]">
             <thead>
@@ -348,9 +402,11 @@ export default function RequestDetailsTab() {
                         "inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium",
                         detail.status === "success"
                           ? "bg-green-500/10 text-green-600 dark:text-green-400"
-                          : "bg-red-500/10 text-red-600 dark:text-red-400"
+                          : detail.status === "pending"
+                            ? "bg-amber-500/10 text-amber-600 dark:text-amber-400"
+                            : "bg-red-500/10 text-red-600 dark:text-red-400"
                       )}>
-                        {detail.status === "success" ? "Success" : "Failed"}
+                        {detail.status === "success" ? "Success" : detail.status === "pending" ? "Streaming" : "Failed"}
                       </span>
                     </td>
                     <td className="p-4 text-sm text-text-main text-right font-mono">
@@ -377,7 +433,7 @@ export default function RequestDetailsTab() {
                         size="sm"
                         onClick={() => handleViewDetail(detail)}
                       >
-                        Detail
+                        Inspect
                       </Button>
                     </td>
                   </tr>
@@ -402,8 +458,8 @@ export default function RequestDetailsTab() {
 
       <Drawer
         isOpen={isDrawerOpen}
-        onClose={() => setIsDrawerOpen(false)}
-        title="Request Details"
+        onClose={() => { traceRequestRef.current++; setIsDrawerOpen(false); }}
+        title="Request Trace Explorer"
         width="lg"
       >
         {selectedDetail && (
@@ -512,14 +568,31 @@ export default function RequestDetailsTab() {
               </div>
             )}
 
+            {traceLoading && (
+              <div role="status" className="flex items-center gap-2 rounded-lg border border-black/10 p-3 text-sm text-text-muted dark:border-white/10">
+                <span className="material-symbols-outlined animate-spin">progress_activity</span> Memuat data trace...
+              </div>
+            )}
+            {traceError && (
+              <div role="alert" className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-text-main">
+                <strong>Payload terkunci: </strong>{traceError}
+                <p className="mt-2 text-xs text-text-muted">
+                  Gunakan login dashboard yang dikonfigurasi, lalu aktifkan ENABLE_TRACE_INSPECTION=true hanya bagi operator berwenang.
+                  Akun SSO memerlukan TRACE_VIEWER_EMAILS. Metadata tetap tersedia tanpa membuka isi percakapan.
+                </p>
+              </div>
+            )}
+            {selectedDetail.trace?.stages && !traceError && !traceLoading && (
+              <TraceInspector trace={selectedDetail.trace} />
+            )}
             <div className="space-y-4">
-              <CollapsibleSection title="1. Client Request (Input)" defaultOpen={true} icon="input">
+              <CollapsibleSection title="Legacy: Client Request (Input)" defaultOpen={false} icon="input">
                 <pre className="max-h-[300px] max-w-full overflow-auto rounded-lg border border-black/5 bg-black/5 p-3 font-mono text-xs text-text-main dark:border-white/5 dark:bg-white/5 sm:p-4">
                   {JSON.stringify(selectedDetail.request, null, 2)}
                 </pre>
               </CollapsibleSection>
 
-              {selectedDetail.providerRequest && (
+              {selectedDetail.providerRequest && !traceError && !traceLoading && (
                 <CollapsibleSection title="2. Provider Request (Translated)" icon="translate">
                   <pre className="max-h-[300px] max-w-full overflow-auto rounded-lg border border-black/5 bg-black/5 p-3 font-mono text-xs text-text-main dark:border-white/5 dark:bg-white/5 sm:p-4">
                     {JSON.stringify(selectedDetail.providerRequest, null, 2)}
@@ -527,7 +600,7 @@ export default function RequestDetailsTab() {
                 </CollapsibleSection>
               )}
 
-              {selectedDetail.providerResponse && (
+              {selectedDetail.providerResponse && !traceError && !traceLoading && (
                 <CollapsibleSection title="3. Provider Response (Raw)" icon="data_object">
                   <pre className="max-h-[300px] max-w-full overflow-auto rounded-lg border border-black/5 bg-black/5 p-3 font-mono text-xs text-text-main dark:border-white/5 dark:bg-white/5 sm:p-4">
                     {typeof selectedDetail.providerResponse === 'object'
@@ -538,7 +611,7 @@ export default function RequestDetailsTab() {
                 </CollapsibleSection>
               )}
               
-              <CollapsibleSection title="4. Client Response (Final)" defaultOpen={true} icon="output">
+              <CollapsibleSection title="Legacy: Client Response (Final)" defaultOpen={false} icon="output">
                 {selectedDetail.response?.thinking && (
                   <div className="mb-4">
                     <h4 className="font-semibold text-text-main mb-2 flex items-center gap-2 text-xs uppercase tracking-wide opacity-70">

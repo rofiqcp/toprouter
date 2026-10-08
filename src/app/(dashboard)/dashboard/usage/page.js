@@ -46,7 +46,7 @@ function UsageContent() {
         <SegmentedControl
           options={[
             { value: "overview", label: "Overview" },
-            { value: "details", label: "Details" },
+            { value: "details", label: "Request Trace" },
           ]}
           value={activeTab}
           onChange={handleTabChange}

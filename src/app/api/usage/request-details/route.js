@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getRequestDetails } from "@/lib/usageDb";
+import { traceSummary } from "@/lib/observability/trace";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -18,6 +19,7 @@ export async function GET(request) {
     const pageSize = Number.isNaN(pageSizeRaw) ? 20 : pageSizeRaw;
     const provider = searchParams.get("provider");
     const model = searchParams.get("model");
+    const id = searchParams.get("id");
     const connectionId = searchParams.get("connectionId");
     const status = searchParams.get("status");
     const startDate = searchParams.get("startDate");
@@ -44,6 +46,7 @@ export async function GET(request) {
     
     if (provider) filter.provider = provider;
     if (model) filter.model = model;
+    if (id) filter.id = id;
     if (connectionId) filter.connectionId = connectionId;
     if (status) filter.status = status;
     if (startDate) filter.startDate = startDate;
@@ -57,7 +60,7 @@ export async function GET(request) {
     // disabled, anyone) read every user's conversation history. Keep the
     // metadata (model, tokens, latency, status) but drop message content.
     const redactedDetails = (result.details || []).map((d) => {
-      const redacted = { ...d };
+      const redacted = { ...d, trace: traceSummary(d.trace) };
       for (const key of ["request", "providerRequest", "providerResponse", "response"]) {
         if (redacted[key] !== undefined) {
           redacted[key] = { redacted: true };

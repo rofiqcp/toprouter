@@ -15,6 +15,7 @@ import { trackPendingRequest, appendRequestLog, saveRequestDetail } from "@/lib/
 import { getExecutor } from "../executors/index.js";
 import { supportsGrokCliReasoningEffort } from "../config/grokCli.js";
 import { buildRequestDetail, extractRequestConfig } from "./chatCore/requestDetail.js";
+import { traceSnapshot } from "../../src/lib/observability/trace.js";
 import { handleForcedSSEToJson } from "./chatCore/sseToJsonHandler.js";
 import { handleNonStreamingResponse } from "./chatCore/nonStreamingHandler.js";
 import { handleStreamingResponse, buildOnStreamComplete } from "./chatCore/streamingHandler.js";
@@ -61,6 +62,7 @@ export function stripContinuityFields(body) {
 export async function handleChatCore({ body, modelInfo, credentials, log, onCredentialsRefreshed, onRequestSuccess, onDisconnect, clientRawRequest, connectionId, userAgent, apiKey, ccFilterNaming, rtkEnabled, headroomEnabled, headroomUrl, headroomCompressUserMessages, headroomTimeoutMs, cavemanEnabled, cavemanLevel, ponytailEnabled, ponytailLevel, pxpipeEnabled, pxpipeMinChars, pxpipeTimeoutMs, pxpipeTransform, onPxpipeEvent, sourceFormatOverride, providerThinking }) {
   const { provider, model } = modelInfo;
   const requestStartTime = Date.now();
+  const traceId = "tr_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2,12);
   // Stable per-session color so all lines of one CLI conversation share a tag
   const sessionSeed = (() => {
     try {
@@ -72,6 +74,10 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   const reqTag = log?.tagForSession ? log.tagForSession(sessionSeed) : (log?.nextTag ? log.nextTag() : "");
 
   const sourceFormat = sourceFormatOverride || detectFormat(body);
+  // Capture before translators mutate message arrays in-place.
+  const traceEnabled = process.env.ENABLE_TRACE_INSPECTION === "true";
+  const clientSnapshot = traceEnabled ? traceSnapshot(clientRawRequest || null) : null;
+  let normalizedSnapshot = traceEnabled ? traceSnapshot(body) : null;
 
   // Check for bypass patterns (warmup, skip, cc naming)
   const bypassResponse = handleBypassRequest(body, model, userAgent, ccFilterNaming);
@@ -167,6 +173,9 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     } catch (e) { log?.warn?.("MODALITY", `image prefetch failed: ${e.message}`); }
   }
 
+  // This is the real post-preprocessing input passed to the format converter.
+  if (traceEnabled) normalizedSnapshot = traceSnapshot(body);
+
   let translatedBody;
   let toolNameMap;
   let customToolNames;
@@ -209,6 +218,8 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
       log?.debug?.("TOOLDEDUP", `stripped ${stripped.length}: ${stripped.slice(0, 3).join(", ")}${stripped.length > 3 ? "..." : ""}`);
     }
   }
+
+  const translatedSnapshot = traceEnabled ? traceSnapshot(translatedBody) : null;
 
   // Token savers: applied at the final body just before dispatch
   // Covers both passthrough (source shape) and translated (target shape) flows
@@ -354,6 +365,14 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     log?.debug?.("PROXY", `${provider.toUpperCase()} | ${model} | conn=${connectionName} | no_proxy=${proxyOptions.connectionNoProxy}`);
   }
 
+  const traceContext = {
+    clientRawRequest: clientSnapshot,
+    normalizedRequest: normalizedSnapshot,
+    translatedRequest: translatedSnapshot,
+    sourceFormat, targetFormat, streaming: stream,
+    metadata: { traceId, passthrough, requestedModel: clientRawRequest?.body?.model || body.model, upstreamModel },
+  };
+
   // Execute request
   let providerResponse, providerUrl, providerHeaders, finalBody;
   // Most executors return their registry format. Cursor AgentService is an
@@ -376,6 +395,10 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     providerHeaders = result.headers;
     finalBody = result.transformedBody;
     providerResponseFormat = result.responseFormat || targetFormat;
+    traceContext.upstreamUrl = providerUrl || null;
+    traceContext.upstreamHeaders = providerHeaders?.entries
+      ? Object.fromEntries(providerHeaders.entries()) : (providerHeaders || null);
+    traceContext.metadata.responseFormat = providerResponseFormat;
     reqLogger.logTargetRequest(providerUrl, providerHeaders, finalBody);
   } catch (error) {
     trackPendingRequest(model, provider, connectionId, false, true);
@@ -385,11 +408,12 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
       latency: { ttft: 0, total: Date.now() - requestStartTime },
       tokens: { prompt_tokens: 0, completion_tokens: 0 },
       request: extractRequestConfig(body, stream),
+      traceContext,
       providerRequest: translatedBody || null,
       response: { error: error.message || String(error), status: error.name === "AbortError" ? 499 : 502, thinking: null },
       pxpipe: pxpipeSummary,
       status: "error"
-    })).catch(() => { });
+    }, { id: traceId })).catch(() => { });
 
     if (error.name === "AbortError") {
       streamController.handleError(error);
@@ -459,11 +483,12 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
       latency: { ttft: 0, total: Date.now() - requestStartTime },
       tokens: { prompt_tokens: 0, completion_tokens: 0 },
       request: extractRequestConfig(body, stream),
+      traceContext: { ...traceContext, upstreamStatus: statusCode },
       providerRequest: finalBody || translatedBody || null,
       response: { error: message, status: statusCode, thinking: null },
       pxpipe: pxpipeSummary,
       status: "error"
-    })).catch(() => { });
+    }, { id: traceId })).catch(() => { });
 
     const errMsg = formatProviderError(new Error(message), provider, model, statusCode);
     if (log?.errorLine) {
@@ -474,7 +499,10 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     return createErrorResult(statusCode, errMsg, resetsAtMs);
   }
 
-  const sharedCtx = { provider, model, body, stream, translatedBody, finalBody, requestStartTime, connectionId, apiKey, clientRawRequest, onRequestSuccess, pxpipe: pxpipeSummary, reqTag, log };
+  const sharedCtx = { provider, model, body, stream, translatedBody, finalBody,
+    requestStartTime, connectionId, apiKey, clientRawRequest, onRequestSuccess,
+    traceId, traceContext: { ...traceContext, upstreamStatus: providerResponse.status },
+    pxpipe: pxpipeSummary, reqTag, log };
   const appendLog = (extra) => appendRequestLog({ model, provider, connectionId, ...extra }).catch(() => { });
   const trackDone = () => trackPendingRequest(model, provider, connectionId, false);
 
@@ -492,8 +520,34 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   }
 
   // Streaming response
-  const { onStreamComplete, streamDetailId } = buildOnStreamComplete({ ...sharedCtx });
-  return handleStreamingResponse({ ...sharedCtx, providerResponse, sourceFormat, targetFormat: providerResponseFormat, userAgent, reqLogger, toolNameMap, customToolNames, streamController, onStreamComplete, streamDetailId, credentials });
+  // Bound streamed provider bytes to a preview without buffering/consuming the
+  // stream separately. Backpressure, cancellation and final output stay intact.
+  let streamCapture = null;
+  if (process.env.ENABLE_TRACE_INSPECTION === "true" && providerResponse.body) {
+    const decoder = new TextDecoder();
+    const maxChars = 16000;
+    streamCapture = { type: "raw SSE preview", preview: "", bytes: 0, chunks: 0, truncated: false,
+      httpStatus: providerResponse.status,
+      headers: Object.fromEntries(providerResponse.headers.entries()) };
+    const readable = providerResponse.body.pipeThrough(new TransformStream({
+      transform(chunk, controller) {
+        streamCapture.bytes += chunk.byteLength || 0;
+        streamCapture.chunks++;
+        const text = decoder.decode(chunk, { stream: true });
+        const remaining = maxChars - streamCapture.preview.length;
+        if (remaining > 0) streamCapture.preview += text.slice(0, remaining);
+        if (text.length > remaining) streamCapture.truncated = true;
+        controller.enqueue(chunk);
+      },
+    }));
+    providerResponse = new Response(readable, {
+      status: providerResponse.status, statusText: providerResponse.statusText,
+      headers: providerResponse.headers,
+    });
+  }
+  const capturedCtx = { ...sharedCtx, traceContext: { ...sharedCtx.traceContext, streamCapture } };
+  const { onStreamComplete, streamDetailId } = buildOnStreamComplete(capturedCtx);
+  return handleStreamingResponse({ ...capturedCtx, providerResponse, sourceFormat, targetFormat: providerResponseFormat, userAgent, reqLogger, toolNameMap, customToolNames, streamController, onStreamComplete, streamDetailId, credentials });
 }
 
 export function isTokenExpiringSoon(expiresAt, bufferMs = 5 * 60 * 1000) {
