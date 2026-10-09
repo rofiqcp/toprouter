@@ -31,6 +31,25 @@ function startFrontend(script,previous,dist){
  const front=snapshot(running.find(p=>p.name==="toprouter"));
  const back=snapshot(running.find(p=>p.name==="toprouter-backend"));
  const worker=snapshot(running.find(p=>p.name==="toprouter-model-worker"));
+ // Idempotent read-only verification after P0 was already deployed.
+ // Never stop an active service merely because --check is run again.
+ if(front.script===next){
+  if(worker.script!==path.join(root,"scripts/model-worker.mjs"))throw Error("Unexpected active worker entrypoint");
+  if(!front.env.JWT_SECRET||!back.env.DATABASE_URL)throw Error("Missing production auth or database config");
+  if(!fs.existsSync(next)||!fs.existsSync(old))throw Error("Active build or rollback artifact missing");
+  if(front.env.ENABLE_TRACE_INSPECTION!=="true"||back.env.ENABLE_TRACE_INSPECTION!=="true")
+   throw Error("Trace inspection disabled on frontend or API backend");
+  if(back.env.TOPROUTER_SMART_ROUTING_MODE!=="shadow"||
+     back.env.TOPROUTER_RETRY_BUDGET_ENFORCE!=="false"||
+     back.env.TOPROUTER_BENCHMARK_CANARY_PERCENT!=="0")
+   throw Error("Production safe-routing config drift");
+  await check("http://127.0.0.1:20128/api/health");
+  await check("http://127.0.0.1:3030/v1/models");
+  await check("http://127.0.0.1:20128/api/usage/request-details",401);
+  await check("http://127.0.0.1:20128/api/usage/request-details/p0-auth-check",401);
+  console.log("P0_SAFE_ACTIVE_CHECK_PASS front=20128 back=3030 worker=online trace=enabled shadow=true canary=0");
+  return console.log("P0_SAFE_ALREADY_DEPLOYED_NO_CHANGES");
+ }
  if(front.script!==old)throw Error("Active frontend not expected P1 build: refusing cutover");
  if(!fs.existsSync(old)||!fs.existsSync(next))throw Error("Missing active or rollback artifacts");
  if(worker.script!==path.join(root,"scripts/model-worker.mjs"))throw Error("Unknown worker entrypoint");
