@@ -169,3 +169,6 @@ database.json.*
 /.qa-p0-safe/
 
 /.next-p1-check/
+
+# Isolated P1 trace timeline production build
+/.next-p1-timeline-prod/

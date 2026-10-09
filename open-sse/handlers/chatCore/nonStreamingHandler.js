@@ -9,6 +9,7 @@ import { parseSSEToOpenAIResponse } from "./sseToJsonHandler.js";
 import { unwrapClineEnvelope } from "../../shared/clineEnvelope.js";
 import { buildRequestDetail, extractRequestConfig, extractUsageFromResponse, saveUsageStats, formatDoneLine } from "./requestDetail.js";
 import { traceSnapshot } from "../../../src/lib/observability/trace.js";
+import { markTrace } from "../../../src/lib/observability/timeline.js";
 import { appendRequestLog, saveRequestDetail } from "@/lib/usageDb.js";
 import { decloakToolNames } from "../../utils/claudeCloaking.js";
 import { ROLE, RESPONSES_ITEM } from "../../translator/schema/index.js";
@@ -306,6 +307,7 @@ export async function handleNonStreamingResponse({ providerResponse, provider, m
     }
   }
 
+  markTrace(traceContext, "provider_body_parsed");
   const rawProviderSnapshot = traceSnapshot(responseBody);
 
   // Unwrap before any consumer reads choices/usage so non-stream clients get a
@@ -379,6 +381,7 @@ export async function handleNonStreamingResponse({ providerResponse, provider, m
 
   reqLogger.logConvertedResponse(translatedResponse);
 
+  markTrace(traceContext, "client_json_ready", providerResponse.status);
   const totalLatency = Date.now() - requestStartTime;
   saveRequestDetail(buildRequestDetail({
     provider, model, connectionId,

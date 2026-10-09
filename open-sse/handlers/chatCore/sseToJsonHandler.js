@@ -9,6 +9,7 @@ import { ROLE, RESPONSES_ITEM } from "../../translator/schema/index.js";
 // Responses-API providers (e.g. codex) may emit SSE without content-type + use Responses output shape
 const isResponsesProvider = (p) => PROVIDERS[p]?.format === FORMATS.OPENAI_RESPONSES;
 import { saveRequestDetail, appendRequestLog } from "@/lib/usageDb.js";
+import { markTrace } from "../../../src/lib/observability/timeline.js";
 
 function textFromResponsesMessageItem(item) {
   if (!item?.content || !Array.isArray(item.content)) return "";
@@ -216,7 +217,9 @@ export async function handleForcedSSEToJson({ providerResponse, sourceFormat, ta
       const { msgItem, textContent } = pickAssistantMessageForChatCompletion(jsonResponse.output);
       const totalLatency = Date.now() - requestStartTime;
 
-      const persistConverted = (clientPayload) => saveRequestDetail(buildRequestDetail({
+      const persistConverted = (clientPayload) => {
+        markTrace(traceContext, "client_json_ready", 200);
+        return saveRequestDetail(buildRequestDetail({
         ...ctx,
         latency: { ttft: totalLatency, total: totalLatency },
         tokens: { prompt_tokens: inTokensForLog, completion_tokens: usage.output_tokens || 0 },
@@ -224,6 +227,7 @@ export async function handleForcedSSEToJson({ providerResponse, sourceFormat, ta
         response: { content: textContent, thinking: null, finish_reason: jsonResponse.status || "unknown" },
         status: "success"
       }, { id: traceId, endpoint: clientRawRequest?.endpoint || null })).catch(() => {});
+      };
 
       // Client is Responses API → return as-is
       if (sourceFormat === FORMATS.OPENAI_RESPONSES) {
@@ -312,7 +316,9 @@ export async function handleForcedSSEToJson({ providerResponse, sourceFormat, ta
     if (log?.line) log.line(reqTag, "📊", formatDoneLine({ usage, latency: { total: Date.now() - requestStartTime } }));
 
     const totalLatency = Date.now() - requestStartTime;
-    const persistConverted = (clientPayload) => saveRequestDetail(buildRequestDetail({
+    const persistConverted = (clientPayload) => {
+      markTrace(traceContext, "client_json_ready", 200);
+      return saveRequestDetail(buildRequestDetail({
       ...ctx,
       latency: { ttft: totalLatency, total: totalLatency },
       tokens: usage,
@@ -325,6 +331,7 @@ export async function handleForcedSSEToJson({ providerResponse, sourceFormat, ta
       },
       status: "success"
     }, { id: traceId, endpoint: clientRawRequest?.endpoint || null })).catch(() => {});
+    };
 
     // Re-attach usage explicitly. This handler already HAS the correct usage — it is
     // the same object written to the usage DB, and for a cached Claude request that DB

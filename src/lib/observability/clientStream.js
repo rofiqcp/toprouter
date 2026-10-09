@@ -3,7 +3,7 @@
  * Never tee, log, mutate or persist the raw stream from this module.
  */
 export function captureOutgoingSSE(source, { capture, startedAt = Date.now(), maxChars = 16000,
-  onComplete, onCancel } = {}) {
+  onComplete, onCancel, onFirstByte } = {}) {
   if (!source || !capture) return source;
   const reader = source.getReader();
   const decoder = new TextDecoder();
@@ -14,7 +14,10 @@ export function captureOutgoingSSE(source, { capture, startedAt = Date.now(), ma
     capture.bytes += bytes;
     capture.chunks++;
     const now = Date.now();
-    if (capture.firstByteMs == null) capture.firstByteMs = now - startedAt;
+    if (capture.firstByteMs == null) {
+      capture.firstByteMs = now - startedAt;
+      try { onFirstByte?.(capture); } catch { /* telemetry must not affect streamed bytes */ }
+    }
     capture.lastByteMs = now - startedAt;
     const text = decoder.decode(value, { stream: true });
     const room = Math.max(0, maxChars - capture.preview.length);

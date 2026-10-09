@@ -17,6 +17,7 @@ import { getExecutor } from "../executors/index.js";
 import { supportsGrokCliReasoningEffort } from "../config/grokCli.js";
 import { buildRequestDetail, extractRequestConfig } from "./chatCore/requestDetail.js";
 import { traceSnapshot } from "../../src/lib/observability/trace.js";
+import { createTraceTimeline, markTrace } from "../../src/lib/observability/timeline.js";
 import { handleForcedSSEToJson } from "./chatCore/sseToJsonHandler.js";
 import { handleNonStreamingResponse } from "./chatCore/nonStreamingHandler.js";
 import { handleStreamingResponse, buildOnStreamComplete } from "./chatCore/streamingHandler.js";
@@ -83,6 +84,8 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   const sourceFormat = sourceFormatOverride || detectFormat(body);
   // Capture before translators mutate message arrays in-place.
   const traceEnabled = process.env.ENABLE_TRACE_INSPECTION === "true";
+  const traceTimeline = traceEnabled ? createTraceTimeline(requestStartTime) : null;
+  traceTimeline?.mark("received");
   const clientSnapshot = traceEnabled ? traceSnapshot(clientRawRequest || null) : null;
   let normalizedSnapshot = traceEnabled ? traceSnapshot(body) : null;
 
@@ -182,6 +185,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
 
   // This is the real post-preprocessing input passed to the format converter.
   if (traceEnabled) normalizedSnapshot = traceSnapshot(body);
+  traceTimeline?.mark("normalized");
 
   let translatedBody;
   let toolNameMap;
@@ -227,6 +231,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   }
 
   const translatedSnapshot = traceEnabled ? traceSnapshot(translatedBody) : null;
+  traceTimeline?.mark("translated");
 
   // Token savers: applied at the final body just before dispatch
   // Covers both passthrough (source shape) and translated (target shape) flows
@@ -322,6 +327,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   // Pin cache breakpoints to the final body — every saver above can reshape
   // system/tools/messages, and a stale anchor costs a full prefix rewrite.
   if (passthrough && clientTool === "claude") anchorClaudeCache(translatedBody);
+  traceTimeline?.mark("outbound_ready");
 
   const executor = getExecutor(provider);
   trackPendingRequest(model, provider, connectionId, true);
@@ -373,13 +379,15 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   }
 
   const traceContext = {
+    timeline: traceTimeline,
     clientRawRequest: clientSnapshot,
     normalizedRequest: normalizedSnapshot,
     translatedRequest: translatedSnapshot,
     sourceFormat, targetFormat, streaming: stream,
     metadata: { traceId, routeGroup: routeAttempt, passthrough,
       requestedModel: clientRawRequest?.body?.model || body.model, upstreamModel,
-      events: [], routingDecisions: routeGroup?.routingEvents?.slice(-20) || [],
+      events: [], timeline: traceTimeline?.events || [],
+      routingDecisions: routeGroup?.routingEvents?.slice(-20) || [],
       retryBudget: routeGroup?.retryBudget ? {
         max: routeGroup.retryBudget.max, used: routeGroup.retryBudget.used,
         enforced: routeGroup.retryBudget.enforced, exceeded: routeGroup.retryBudget.exceeded
@@ -392,6 +400,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   // exception: it is decoded by the executor into OpenAI-compatible output.
   let providerResponseFormat = targetFormat;
   try {
+    traceTimeline?.mark("upstream_dispatch");
     const result = await executor.execute({
       model,
       body: translatedBody,
@@ -404,6 +413,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
       proxyOptions,
     });
     providerResponse = result.response;
+    traceTimeline?.mark("upstream_headers", providerResponse.status);
     traceContext.metadata.events.push({ kind: "upstream", status: providerResponse.status,
       afterMs: Date.now() - requestStartTime });
     providerUrl = result.url;
@@ -416,6 +426,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     traceContext.metadata.responseFormat = providerResponseFormat;
     reqLogger.logTargetRequest(providerUrl, providerHeaders, finalBody);
   } catch (error) {
+    traceTimeline?.mark("upstream_exception", error?.name === "AbortError" ? 499 : 502);
     trackPendingRequest(model, provider, connectionId, false, true);
     appendRequestLog({ model, provider, connectionId, status: `FAILED ${error.name === "AbortError" ? 499 : HTTP_STATUS.BAD_GATEWAY}` }).catch(() => { });
     saveRequestDetail(buildRequestDetail({
@@ -443,6 +454,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
 
   // Handle 401/403 - try token refresh (skip for noAuth providers)
   if (!executor.noAuth && (providerResponse.status === HTTP_STATUS.UNAUTHORIZED || providerResponse.status === HTTP_STATUS.FORBIDDEN)) {
+    traceTimeline?.mark("refresh_start", providerResponse.status);
     try {
       // Mutate credentials after each successful refresh: rotating refresh_token
       // providers (xAI/grok-cli) issue a new RT on every refresh; without this,
@@ -457,12 +469,14 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
         return result;
       }, 3, log);
       if (newCredentials?.accessToken || newCredentials?.copilotToken) {
+        traceTimeline?.mark("refreshed");
         if (log?.line) log.line(reqTag, "🔑", `TOKEN REFRESHED · ${provider}/${model}`);
         Object.assign(credentials, newCredentials);
         if (onCredentialsRefreshed) {
           try { await onCredentialsRefreshed(newCredentials); } catch (e) { log?.warn?.("TOKEN", `onCredentialsRefreshed failed: ${e.message}`); }
         }
         try {
+          traceTimeline?.mark("refresh_retry_dispatch");
           const retryResult = await executor.execute({
             model,
             body: translatedBody,
@@ -474,6 +488,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
             log,
             proxyOptions,
           });
+          traceTimeline?.mark("refresh_retry_headers", retryResult.response.status);
           traceContext.metadata.events.push({ kind: "refresh_retry",
             status: retryResult.response.status, afterMs: Date.now() - requestStartTime });
           if (retryResult.response.ok) {
@@ -481,17 +496,20 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
             providerUrl = retryResult.url;
             providerResponseFormat = retryResult.responseFormat || targetFormat;
           }
-        } catch { log?.warn?.("TOKEN", `${provider.toUpperCase()} | retry after refresh failed`); }
+        } catch { traceTimeline?.mark("refresh_retry_failed"); log?.warn?.("TOKEN", `${provider.toUpperCase()} | retry after refresh failed`); }
       } else {
+        traceTimeline?.mark("refresh_failed");
         log?.warn?.("TOKEN", `${provider.toUpperCase()} | refresh failed`);
       }
     } catch (e) {
+      traceTimeline?.mark("refresh_failed");
       log?.warn?.("TOKEN", `${provider.toUpperCase()} | refresh threw: ${e.message}`);
     }
   }
 
   // Provider returned error
   if (!providerResponse.ok) {
+    traceTimeline?.mark("upstream_http_error", providerResponse.status);
     trackPendingRequest(model, provider, connectionId, false, true);
     const { statusCode, message, resetsAtMs } = await parseUpstreamError(providerResponse, executor);
     appendRequestLog({ model, provider, connectionId, status: `FAILED ${statusCode}` }).catch(() => { });
@@ -525,18 +543,21 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
 
   // Provider forced streaming but client wants JSON
   if (!clientRequestedStreaming && providerRequiresStreaming) {
+    markTrace(sharedCtx.traceContext, "sse_to_json_start");
     const result = await handleForcedSSEToJson({ ...sharedCtx, providerResponse, sourceFormat, targetFormat: providerResponseFormat, customToolNames, trackDone, appendLog });
     if (result) { streamController.handleComplete(); return result; }
   }
 
   // True non-streaming response
   if (!stream) {
+    markTrace(sharedCtx.traceContext, "json_response_start");
     const result = await handleNonStreamingResponse({ ...sharedCtx, providerResponse, sourceFormat, targetFormat: providerResponseFormat, reqLogger, toolNameMap, customToolNames, trackDone, appendLog });
     streamController.handleComplete();
     return result;
   }
 
   // Streaming response
+  markTrace(sharedCtx.traceContext, "stream_open");
   // Bound streamed provider bytes to a preview without buffering/consuming the
   // stream separately. Backpressure, cancellation and final output stay intact.
   let streamCapture = null;

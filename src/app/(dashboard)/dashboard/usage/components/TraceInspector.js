@@ -197,9 +197,29 @@ export default function TraceInspector({ trace, parentTraceId, currentTraceId, o
           ))}
         </div>
       )}
-      {Array.isArray(trace.metadata?.events) && trace.metadata.events.length > 0 && (
+      {Array.isArray(trace.metadata?.timeline) && trace.metadata.timeline.length > 0 ? (
         <div className="rounded-xl border border-black/10 p-3 dark:border-white/10">
-          <div className="mb-3 text-sm font-semibold text-text-main">Upstream attempt timeline</div>
+          <div className="mb-1 text-sm font-semibold text-text-main">P1 · Request timeline dan durasi</div>
+          <p className="mb-3 text-xs text-text-muted">Milestone relatif terhadap request masuk. Durasi segmen = sejak milestone sebelumnya; bukan waktu CPU eksklusif.</p>
+          <div className="space-y-2">
+            {trace.metadata.timeline.slice(0, 80).map((event, index) => {
+              const segment = Number.isFinite(event.sincePreviousMs) ? Math.max(0, event.sincePreviousMs) : 0;
+              const total = Number.isFinite(event.afterMs) ? Math.max(0, event.afterMs) : 0;
+              const maxDuration = Math.max(1, ...trace.metadata.timeline.map(row =>
+                Number.isFinite(row.sincePreviousMs) ? row.sincePreviousMs : 0));
+              return <div key={index} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 text-xs">
+                <span className="break-words font-medium text-text-main">{index + 1}. {String(event.kind || "milestone").replaceAll("_", " ")}</span>
+                <span className="whitespace-nowrap font-mono text-text-muted">+{total} ms · Δ{segment} ms{event.status ? " · HTTP " + event.status : ""}</span>
+                <div className="col-span-2 h-1.5 overflow-hidden rounded-full bg-black/5 dark:bg-white/10" title={event.at || ""}>
+                  <div className="h-full rounded-full bg-primary/70" style={{ width: Math.max(1, Math.round(segment / maxDuration * 100)) + "%" }} />
+                </div>
+              </div>;
+            })}
+          </div>
+        </div>
+      ) : Array.isArray(trace.metadata?.events) && trace.metadata.events.length > 0 ? (
+        <div className="rounded-xl border border-black/10 p-3 dark:border-white/10">
+          <div className="mb-3 text-sm font-semibold text-text-main">Upstream attempt timeline (legacy)</div>
           <div className="space-y-2">
             {trace.metadata.events.slice(0, 50).map((event, index) => (
               <div key={index} className="flex flex-wrap items-center justify-between gap-2 text-xs text-text-muted">
@@ -209,7 +229,7 @@ export default function TraceInspector({ trace, parentTraceId, currentTraceId, o
             ))}
           </div>
         </div>
-      )}
+      ) : null}
       <GroupAttempts parentTraceId={parentTraceId || trace.metadata?.routeGroup?.parentTraceId}
         currentTraceId={currentTraceId} onInspectAttempt={onInspectAttempt} />
       <ConversationPreview trace={trace} />

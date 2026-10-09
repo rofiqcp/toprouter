@@ -1,5 +1,6 @@
 import { FORMATS } from "../../translator/formats.js";
 import { captureOutgoingSSE, newClientSSECapture } from "../../../src/lib/observability/clientStream.js";
+import { markTrace } from "../../../src/lib/observability/timeline.js";
 import { needsTranslation } from "../../translator/index.js";
 import { createSSETransformStreamWithLogger, createPassthroughStreamWithLogger } from "../../utils/stream.js";
 import { pipeWithDisconnect } from "../../utils/streamHandler.js";
@@ -69,6 +70,7 @@ export async function handleStreamingResponse({ providerResponse, provider, mode
     const shortMsg = sanitizedTitle
       || (bodyText.length < 200 ? bodyText.replace(/<[^>]*>/g, '').trim().slice(0, 160) : `Upstream returned non-SSE response (${upstreamContentType})`);
     const status = providerResponse.status || 502;
+    markTrace(traceContext, "upstream_content_type_error", status);
     saveRequestDetail(buildRequestDetail({
       provider, model, connectionId,
       latency: { ttft: 0, total: Date.now() - requestStartTime },
@@ -115,6 +117,7 @@ export async function handleStreamingResponse({ providerResponse, provider, mode
       return encodeTerminal(message);
     }
     if (terminal) terminal.status = "error";
+    markTrace(traceContext, "stream_aborted", HTTP_STATUS.GATEWAY_TIMEOUT);
     try { onRoutingFailed?.({status:504}); } catch { /* do not affect streams */ }
     saveRequestDetail(buildRequestDetail({
       provider, model, connectionId,
@@ -134,7 +137,9 @@ export async function handleStreamingResponse({ providerResponse, provider, mode
   const transformedBody = pipeWithDisconnect(providerResponse, transformStream, streamController, onAbortTerminal, stallTimeoutMs);
   const outgoingBody = captureEnabled ? captureOutgoingSSE(transformedBody, {
     capture: clientStreamCapture, startedAt: requestStartTime,
+    onFirstByte: () => markTrace(traceContext, "client_first_byte"),
     onComplete: () => {
+      markTrace(traceContext, "client_stream_complete");
       if (pendingCompletion && traceContext.streamTerminalState?.status !== "error") {
         const args = pendingCompletion;
         pendingCompletion = null;
@@ -142,6 +147,7 @@ export async function handleStreamingResponse({ providerResponse, provider, mode
       }
     },
     onCancel: () => {
+      markTrace(traceContext, "client_stream_cancelled");
       // A client cancellation must not be persisted as a successful completion.
       pendingCompletion = null;
     },
