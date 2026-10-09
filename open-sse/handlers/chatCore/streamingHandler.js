@@ -1,4 +1,5 @@
 import { FORMATS } from "../../translator/formats.js";
+import { captureOutgoingSSE, newClientSSECapture } from "../../../src/lib/observability/clientStream.js";
 import { needsTranslation } from "../../translator/index.js";
 import { createSSETransformStreamWithLogger, createPassthroughStreamWithLogger } from "../../utils/stream.js";
 import { pipeWithDisconnect } from "../../utils/streamHandler.js";
@@ -91,7 +92,14 @@ export async function handleStreamingResponse({ providerResponse, provider, mode
     };
   }
 
-  const transformStream = buildTransformStream({ provider, sourceFormat, targetFormat, userAgent, reqLogger, toolNameMap, customToolNames, model, connectionId, body, onStreamComplete, apiKey, credentials });
+  const captureEnabled = process.env.ENABLE_TRACE_INSPECTION === "true" && !!traceContext;
+  // The transform can signal completion before its final translated SSE bytes
+  // reach the client. Defer usage/detail persistence until output finishes.
+  let pendingCompletion = null;
+  const wrappedComplete = captureEnabled ? (...args) => { pendingCompletion = args; } : onStreamComplete;
+  const clientStreamCapture = captureEnabled ? newClientSSECapture() : null;
+  if (captureEnabled) traceContext.clientStreamCapture = clientStreamCapture;
+  const transformStream = buildTransformStream({ provider, sourceFormat, targetFormat, userAgent, reqLogger, toolNameMap, customToolNames, model, connectionId, body, onStreamComplete: wrappedComplete, apiKey, credentials });
 
   // Terminal bytes when the stream aborts after HTTP 200 was already sent, so the
   // client sees a real error instead of a silently truncated stream.
@@ -124,6 +132,20 @@ export async function handleStreamingResponse({ providerResponse, provider, mode
   };
   const stallTimeoutMs = PROVIDERS[provider]?.stallTimeoutMs || STREAM_STALL_TIMEOUT_MS;
   const transformedBody = pipeWithDisconnect(providerResponse, transformStream, streamController, onAbortTerminal, stallTimeoutMs);
+  const outgoingBody = captureEnabled ? captureOutgoingSSE(transformedBody, {
+    capture: clientStreamCapture, startedAt: requestStartTime,
+    onComplete: () => {
+      if (pendingCompletion && traceContext.streamTerminalState?.status !== "error") {
+        const args = pendingCompletion;
+        pendingCompletion = null;
+        onStreamComplete?.(...args);
+      }
+    },
+    onCancel: () => {
+      // A client cancellation must not be persisted as a successful completion.
+      pendingCompletion = null;
+    },
+  }) : transformedBody;
 
   saveRequestDetail(buildRequestDetail({
     provider, model, connectionId,
@@ -142,7 +164,7 @@ export async function handleStreamingResponse({ providerResponse, provider, mode
 
   return {
     success: true,
-    response: new Response(transformedBody, { headers: { ...SSE_HEADERS, "X-TopRouter-Trace-ID": traceId || streamDetailId, "Access-Control-Expose-Headers": "X-TopRouter-Trace-ID" } })
+    response: new Response(outgoingBody, { headers: { ...SSE_HEADERS, "X-TopRouter-Trace-ID": traceId || streamDetailId, "Access-Control-Expose-Headers": "X-TopRouter-Trace-ID" } })
   };
 }
 
@@ -173,6 +195,11 @@ export function buildOnStreamComplete({ provider, model, connectionId, apiKey, r
       providerRequest: finalBody || translatedBody || null,
       providerResponse: safeContent,
       traceProviderResponse: traceContext?.streamCapture ? { ...traceContext.streamCapture } : null,
+      // Reconstructed text is useful, but not authoritative for actual wire SSE.
+      traceClientResponse: traceContext?.clientStreamCapture ? {
+        content: safeContent, thinking: safeThinking, type: "streaming",
+        outgoingSSE: { ...traceContext.clientStreamCapture },
+      } : null,
       traceContext,
       response: { content: safeContent, thinking: safeThinking, type: "streaming" },
       pxpipe,

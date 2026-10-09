@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { cn } from "@/shared/utils/cn";
 
 function flatten(value, prefix = "", out = {}, depth = 0) {
@@ -79,7 +79,58 @@ function ConversationPreview({ trace }) {
   );
 }
 
-export default function TraceInspector({ trace }) {
+function GroupAttempts({ parentTraceId, currentTraceId, onInspectAttempt }) {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    if (!parentTraceId) return;
+    const controller = new AbortController();
+    const load = async () => {
+      setData(null);
+      setError("");
+      try {
+        const res = await fetch("/api/usage/request-group/" + encodeURIComponent(parentTraceId), {
+          signal: controller.signal, cache: "no-store", credentials: "same-origin",
+        });
+        const body = await res.json();
+        if (!res.ok) throw new Error(body.error || "Group lookup failed");
+        setData(body);
+      } catch (err) {
+        if (!controller.signal.aborted) setError(err?.message || "Unable to load group");
+      }
+    };
+    void load();
+    return () => controller.abort();
+  }, [parentTraceId]);
+  if (!parentTraceId) return null;
+  return (
+    <div className="rounded-xl border border-black/10 p-3 dark:border-white/10">
+      <div className="text-sm font-semibold text-text-main">P1 · Retry / fallback trace graph</div>
+      <div className="mb-2 break-all font-mono text-[11px] text-text-muted">{parentTraceId}</div>
+      {error && <div className="text-xs text-amber-600" role="status">{error}</div>}
+      {!data && !error && <div className="text-xs text-text-muted">Loading provider attempts...</div>}
+      {!!data?.attempts?.length && <div className="space-y-1.5">
+        {data.attempts.map((attempt, index) => (
+          <button key={attempt.id} type="button" disabled={attempt.id === currentTraceId}
+            onClick={() => onInspectAttempt?.({ id: attempt.id })}
+            className={cn("flex w-full flex-wrap items-center gap-2 rounded-lg border px-3 py-2 text-left text-xs",
+              attempt.id === currentTraceId ? "border-primary/50 bg-primary/5" :
+                "border-black/10 hover:border-primary/40 dark:border-white/10")}>
+            <span className="font-mono">#{attempt.attemptIndex || index + 1}</span>
+            <span className="max-w-[260px] truncate text-text-main">{attempt.provider} / {attempt.model}</span>
+            <span className={attempt.status === "success" ? "text-green-600" : attempt.status === "error" ? "text-red-500" : "text-amber-600"}>{attempt.status}</span>
+            <span className="text-text-muted">HTTP {attempt.httpStatus ?? "—"} · {attempt.totalMs} ms</span>
+            <span className="ml-auto text-primary">{attempt.id === currentTraceId ? "Current" : "Inspect"}</span>
+          </button>
+        ))}
+      </div>}
+      {data && !data.attempts?.length && <p className="text-xs text-text-muted">No retained sibling attempts.</p>}
+      {data?.truncated && <p className="mt-2 text-xs text-amber-600">Showing a bounded subset of retained attempts.</p>}
+    </div>
+  );
+}
+
+export default function TraceInspector({ trace, parentTraceId, currentTraceId, onInspectAttempt }) {
   const stages = useMemo(() => trace?.stages || [], [trace]);
   const [selected, setSelected] = useState("client");
   const [compare, setCompare] = useState(false);
@@ -159,6 +210,8 @@ export default function TraceInspector({ trace }) {
           </div>
         </div>
       )}
+      <GroupAttempts parentTraceId={parentTraceId || trace.metadata?.routeGroup?.parentTraceId}
+        currentTraceId={currentTraceId} onInspectAttempt={onInspectAttempt} />
       <ConversationPreview trace={trace} />
 
       <div className="flex flex-wrap items-center gap-2">

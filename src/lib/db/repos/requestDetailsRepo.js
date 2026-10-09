@@ -261,6 +261,37 @@ export async function getRequestDetailById(id) {
   return row ? parseJson(row.data, null) : null;
 }
 
+/**
+ * Resolve a single original client request to its provider attempts.
+ * Portable parameterized LIKE prefilters TEXT JSON for SQLite/PostgreSQL;
+ * the second exact match excludes accidental matches elsewhere in payloads.
+ * Only minimal metadata is returned, never prompt/tool/output bodies.
+ */
+export async function getRequestGroupAttempts(parentTraceId) {
+  if (!/^group_[a-f0-9-]{36}$/i.test(parentTraceId || "")) return { attempts: [], truncated: false };
+  const db = await getAdapter();
+  const rows = await db.all(
+    "SELECT data FROM requestDetails WHERE data LIKE ? ORDER BY timestamp DESC LIMIT 201",
+    ["%" + parentTraceId + "%"]
+  );
+  const attempts = rows.map(row => parseJson(row.data, null)).filter(row =>
+    (row?.routeGroup?.parentTraceId || row?.trace?.metadata?.routeGroup?.parentTraceId) === parentTraceId
+  ).map(row => {
+    const group = row.routeGroup || row.trace?.metadata?.routeGroup || {};
+    return {
+      id: row.id, attemptIndex: Number(group.attemptIndex) || 0,
+      timestamp: row.timestamp || null,
+      provider: String(row.provider || "unknown").slice(0, 100),
+      model: String(row.model || "unknown").slice(0, 130),
+      status: row.status || "unknown",
+      httpStatus: row.trace?.upstreamStatus ?? row.response?.status ?? null,
+      totalMs: Number(row.latency?.total) || 0,
+      ttftMs: Number(row.latency?.ttft) || 0,
+    };
+  }).sort((a,b) => a.attemptIndex - b.attemptIndex || String(a.timestamp).localeCompare(String(b.timestamp)));
+  return { attempts: attempts.slice(0, 200), truncated: rows.length > 200 };
+}
+
 // DISTINCT provider list from requestDetails (provider column)
 export async function getDistinctProviders() {
   const db = await getAdapter();

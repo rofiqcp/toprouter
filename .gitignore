@@ -167,3 +167,5 @@ database.json.*
 
 /.next-p0-safe-prod/
 /.qa-p0-safe/
+
+/.next-p1-check/

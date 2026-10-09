@@ -86,7 +86,7 @@ try {
     providerRequest: { model: "example-provider-model" },
     providerResponse: { choices: [{ message: { content: "synthetic output" } }] },
     response: { content: "synthetic output" },
-    routeGroup: { parentTraceId: "group_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", comboName: "test-combo",
+    routeGroup: { parentTraceId: "group_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", comboName: "test-combo",
       strategy: "fallback", attemptIndex: 1 },
     trace, tokens: { prompt_tokens: 5, completion_tokens: 3 }, latency: { ttft: 11, total: 25 },
   });
@@ -116,6 +116,7 @@ try {
   await waitUntilHealthy();
   await expectStatus("/api/usage/request-details/" + id, null, 401);
   await expectStatus("/api/usage/request-details", null, 401);
+  await expectStatus("/api/usage/request-group/group_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", null, 401);
   await expectStatus("/api/usage/request-details/" + id, ssoToken, 403);
 
   const list = await expectStatus("/api/usage/request-details?pageSize=5", token, 200);
@@ -137,6 +138,16 @@ try {
   assert.equal(JSON.stringify(info).includes("sk-proj-aaaaaaaaa"), false);
   tests++;
   if (/p[12]/.test(process.env.NEXT_DIST_DIR || "")) {
+    const groupPath = "/api/usage/request-group/group_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    await expectStatus(groupPath, null, 401);
+    await expectStatus(groupPath, ssoToken, 403);
+    const groupResponse = await expectStatus(groupPath, token, 200);
+    const groupData = await groupResponse.json();
+    assert.equal(groupData.attempts.length, 1);
+    assert.equal(groupData.attempts[0].id, id);
+    assert.ok(!JSON.stringify(groupData).includes("synthetic input"));
+    assert.ok(!JSON.stringify(groupData).includes("synthetic output"));
+    tests++;
     await expectStatus("/api/usage/performance?hours=24", null, 401);
     const metrics = await expectStatus("/api/usage/performance?hours=24", token, 200);
     assert.match(metrics.headers.get("cache-control"), /no-store/);

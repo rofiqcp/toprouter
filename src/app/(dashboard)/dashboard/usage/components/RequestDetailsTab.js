@@ -593,7 +593,10 @@ export default function RequestDetailsTab() {
               </div>
             )}
             {selectedDetail.trace?.stages && !traceError && !traceLoading && (
-              <TraceInspector trace={selectedDetail.trace} />
+              <TraceInspector trace={selectedDetail.trace}
+                parentTraceId={selectedDetail.routeGroup?.parentTraceId}
+                currentTraceId={selectedDetail.id}
+                onInspectAttempt={handleViewDetail} />
             )}
             <div className="space-y-4">
               <CollapsibleSection title="Legacy: Client Request (Input)" defaultOpen={false} icon="input">
