@@ -10,6 +10,21 @@ export async function createJob(type,options={}){
   allowPaid:options.allowPaid===true};
  if(["test-all","benchmark-all"].includes(type)&&!safe.allowPaid)
   throw Error("Paid inference testing requires explicit confirmation");
+ if(type==="test-all"){
+  // No unbounded paid Test All. Each dispatched request is durably reserved.
+  const requests=Number(options.maxRequests);
+  if(!Number.isSafeInteger(requests)||requests<1||requests>10000)
+   throw Error("Test All requires explicit maxRequests between 1 and 10000");
+  safe.maxRequests=requests;
+  if(safe.maxModels>requests)
+   throw Error("Requested models exceed paid request limit");
+  const dollars=Number(options.maxEstimatedUsd);
+  if(!Number.isFinite(dollars)||dollars<=0||dollars>100)
+   throw Error("Test All requires a positive estimated USD ceiling (max 100)");
+  safe.maxEstimatedUsd=dollars;
+  safe.maxOutputTokens=Math.max(16,Math.min(1024,Number(options.maxOutputTokens)||256));
+  safe.allowUnknownPrice=options.allowUnknownPrice===true;
+ }
  if(type==="benchmark-all"){
   const {BENCH_PROFILES}=await import("./benchmarkMetrics.js");
   safe.profile=String(options.profile||"streaming");
@@ -52,11 +67,12 @@ export async function createJob(type,options={}){
   await db.run("INSERT INTO modeljobs(id,type,state,options,createdat,updatedat) VALUES(?,?,'queued',?,?,?)",
    [id,type,JSON.stringify(safe),at,at]);
  } catch(error){
-  const existing=await db.get("SELECT id FROM modeljobs WHERE type=? AND state IN ('queued','running','paused','pausing','cancelling') LIMIT 1",[type]);
+  // A global UNIQUE constraint may reject even when the winning job is of another type.
+  const existing=await db.get("SELECT id FROM modeljobs WHERE state IN ('queued','running','paused','pausing','cancelling') LIMIT 1");
   if(existing){
    const priorJob=await getJob(existing.id);
-   if(JSON.stringify(priorJob?.options)===JSON.stringify(safe))return {job:priorJob,existing:true};
-   throw Error("Another active job has different options; wait or cancel before retry");
+   if(priorJob?.type===type&&JSON.stringify(priorJob?.options)===JSON.stringify(safe))return {job:priorJob,existing:true};
+   throw Error("Another active model job conflicts; wait or cancel before retry");
   }
   throw error;
  }
@@ -90,8 +106,13 @@ export async function jobAction(id,action){
   pause:{state:"pausing",allowed:["queued","running"]},
   resume:{state:"queued",allowed:["paused"]}}[action];
  if(!m)throw Error("unsupported job action");
- await db.run("UPDATE modeljobs SET state=?,updatedat=? WHERE id=? AND state IN ("+m.allowed.map(()=>"?").join(",")+")",
+ const changed=await db.run("UPDATE modeljobs SET state=?,updatedat=? WHERE id=? AND state IN ("+m.allowed.map(()=>"?").join(",")+")",
  [m.state,iso(),id,...m.allowed]);
+ if(changed.changes!==1){
+  const current=await getJob(id);
+  const failure=Error(current?"Cannot "+action+" job in state "+current.state:"Job not found");
+  failure.status=current?409:404;throw failure;
+ }
  return getJob(id);
 }
 export async function acquireJob(owner){
@@ -132,9 +153,31 @@ export async function nextJobItem(jobid){
  const db=await modelDb();
  return db.get("SELECT * FROM modeljobitems WHERE jobid=? AND state='queued' ORDER BY id LIMIT 1",[jobid]);
 }
-export async function finishJobItem(id,{ok,latencyMs,status,error}={}){
+export async function finishJobItem(id,{ok,skipped=false,latencyMs,status,error}={}){
  const db=await modelDb();
  await db.run("UPDATE modeljobitems SET state=?,latencyms=?,httpstatus=?,error=?,updatedat=? WHERE id=?",
- [ok?"success":"failed",Number.isFinite(latencyMs)?Math.round(latencyMs):null,status||null,
+ [skipped?"skipped":ok?"success":"failed",Number.isFinite(latencyMs)?Math.round(latencyMs):null,status||null,
  String(error||"").replace(/(?:sk-|Bearer\s+)[\w-]{12,}/ig,"[redacted]").slice(0,220)||null,iso(),id]);
+}
+
+// Reserve BEFORE sending a paid Test All request. The job row update serializes
+// concurrent worker dispatches on PostgreSQL; the SQLite adapter serializes tx.
+export async function reserveTestDispatch(job,{modelId,reservedUsd,estimated}){
+ const db=await modelDb(),at=iso();
+ if(job.type!=="test-all")throw Error("Not a Test All job");
+ return db.transaction(async tx=>{
+  const lock=await tx.run("UPDATE modeljobs SET updatedat=? WHERE id=? AND state='running' AND leaseowner=?",
+    [at,job.id,job.leaseowner]);
+  if(lock.changes!==1)return {ok:false,reason:"Job no longer owned or running"};
+  const budget=await tx.get("SELECT COUNT(*) AS n,COALESCE(SUM(reservedusd),0) AS usd FROM modeljobdispatches WHERE jobid=?",[job.id]);
+  if(Number(budget.n)>=job.options.maxRequests)return {ok:false,reason:"Test All request limit reached"};
+  const amount=Number(reservedUsd);
+  if(!estimated&&!job.options.allowUnknownPrice)return {ok:false,reason:"Missing model pricing (no paid request sent)"};
+  if(estimated&&(!Number.isFinite(amount)||amount<0))return {ok:false,reason:"Invalid model price"};
+  if(estimated&&Number(budget.usd)+amount>job.options.maxEstimatedUsd+1e-12)
+   return {ok:false,reason:"Estimated USD ceiling reached"};
+  await tx.run("INSERT INTO modeljobdispatches(id,jobid,modelid,reservedusd,estimated,createdat) VALUES(?,?,?,?,?,?)",
+   [randomUUID(),job.id,modelId,estimated?amount:null,estimated?1:0,at]);
+  return {ok:true,requestNumber:Number(budget.n)+1};
+ });
 }

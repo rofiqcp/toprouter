@@ -12,5 +12,5 @@ export async function POST(request,{params}){
  const a=await modelAdminAuth();if(!a.allowed)return NextResponse.json({error:"Unauthorized"},{status:a.status,headers:privateHeaders});
  try{const {id}=await params,body=await request.json();
  return NextResponse.json({job:await jobAction(id,body.action)},{headers:privateHeaders});}
- catch(e){return NextResponse.json({error:String(e.message).slice(0,130)},{status:400,headers:privateHeaders});}
+ catch(e){return NextResponse.json({error:String(e.message).slice(0,130)},{status:e.status||400,headers:privateHeaders});}
 }

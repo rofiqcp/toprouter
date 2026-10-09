@@ -108,7 +108,7 @@ try{
  assert.equal(Number(index.get(preserved).latencyms),77);
  console.log("REIMPORT_UPSERT_PRESERVED_ENABLED_AND_TEST_STATUS");
 
- const {job:tests}=await createJob("test-all",{maxModels:100,allowPaid:true});
+ const {job:tests}=await createJob("test-all",{maxModels:100,maxRequests:100,maxEstimatedUsd:1,maxOutputTokens:256,allowUnknownPrice:true,allowPaid:true});
  const testedJob=await completion(tests.id);
  assert.equal(testedJob.state,"completed_with_errors");
  assert.equal(testedJob.total,11,"Disabled model must not be tested");
@@ -133,6 +133,20 @@ try{
  assert.equal(Number(byId.get("fixture-persist/m011").ok),0);
  assert.equal(Number(byId.get("fixture-persist/m002").enabled),0);
  assert.equal(fresh.jobs.find(x=>x.type==="test-all").completed,11);
+ // A new Test All without price consent must never send a paid request.
+ const beforeTested=[...tested.values()].reduce((a,b)=>a+b,0);
+ const lastTestSnapshot=new Map(catalog.models.map(x=>[x.id,x.lasttest]));
+ const {job:safeJob}=await createJob("test-all",{maxModels:100,maxRequests:100,maxEstimatedUsd:1,maxOutputTokens:64,
+   allowUnknownPrice:false,allowPaid:true});
+ start();
+ const skipped=await completion(safeJob.id);
+ assert.equal(skipped.skipped,11,"Unpriced models should be SKIPPED, not called");
+ assert.equal(skipped.passed,0);assert.equal(skipped.failed,0);
+ assert.equal([...tested.values()].reduce((a,b)=>a+b,0),beforeTested);
+ const afterSkip=await modelCatalog({q:"fixture-persist/",limit:100});
+ for(const row of afterSkip.models)assert.equal(row.lasttest,lastTestSnapshot.get(row.id));
+ await stop();
+ console.log("UNPRICED_FAIL_CLOSED_SKIPPED_NO_NETWORK_DISPATCH",skipped.skipped);
  console.log("TEST_ALL_PERSISTENT_FRESH_REOPEN_PASS",JSON.stringify({
   models:fresh.count,accounts:connectionIds.length,tests:testedJob.completed,passed:testedJob.passed,
   failed:testedJob.failed,http503Model:byId.get("fixture-persist/m011").ok,

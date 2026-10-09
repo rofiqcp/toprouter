@@ -1,5 +1,5 @@
 "use client";
-import {useCallback,useEffect,useState} from "react";
+import {useCallback,useEffect,useRef,useState} from "react";
 import BenchmarkLeaderboard from "./components/BenchmarkLeaderboard";
 export default function AllModelsPage(){
  const [models,setModels]=useState([]),[total,setTotal]=useState(0);
@@ -7,22 +7,40 @@ export default function AllModelsPage(){
  const [expandedJob,setExpandedJob]=useState(null),[jobDetails,setJobDetails]=useState(null);
  const [offset,setOffset]=useState(0),[busy,setBusy]=useState(""),[error,setError]=useState("");
  const [sort,setSort]=useState("provider"),[maxModels,setMaxModels]=useState(100);
+ const [testMaxRequests,setTestMaxRequests]=useState(100),[testMaxUsd,setTestMaxUsd]=useState(1);
+ const [testMaxOutput,setTestMaxOutput]=useState(256),[testUnknownPrice,setTestUnknownPrice]=useState(false);
  const [benchProfile,setBenchProfile]=useState("streaming"),[benchRepeats,setBenchRepeats]=useState(5);
  const [benchModels,setBenchModels]=useState(1),[benchMaxOutput,setBenchMaxOutput]=useState(128);
  const [benchConcurrency,setBenchConcurrency]=useState(1),[benchSelected,setBenchSelected]=useState("");
  const [benchProtocol,setBenchProtocol]=useState("chat");
  const [maintenance,setMaintenance]=useState(null),[providerHealth,setProviderHealth]=useState(null);
- const [preflight,setPreflight]=useState(null);
  const [benchMaxRequests,setBenchMaxRequests]=useState(20),[benchMaxUsd,setBenchMaxUsd]=useState(3);
+ const [preflight,setPreflight]=useState(null);
+ const preflightKey=JSON.stringify({benchProfile,benchRepeats,benchModels,benchMaxOutput,benchProtocol,benchConcurrency,benchSelected,benchMaxRequests,benchMaxUsd});
+ const validPreflight=preflight?.key===preflightKey?preflight.data:null;
+ const activeRequest=useRef(null);
  const load=useCallback(async()=>{
+  if(typeof document!=="undefined"&&document.hidden)return;
+  activeRequest.current?.abort();
+  const controller=new AbortController();
+  activeRequest.current=controller;
   try{
    const params=new URLSearchParams({q:query,sort,limit:"100",offset:String(offset)});
-   const [m,j]=await Promise.all([fetch("/api/all-models?"+params,{cache:"no-store"}),fetch("/api/model-jobs",{cache:"no-store"})]);
+   const [m,j]=await Promise.all([
+     fetch("/api/all-models?"+params,{cache:"no-store",signal:controller.signal}),
+     fetch("/api/model-jobs",{cache:"no-store",signal:controller.signal})]);
    if(!m.ok||!j.ok)throw Error("Cannot load catalog and job status");
    const md=await m.json(),jd=await j.json();
+   if(controller.signal.aborted)return;
    setModels(md.models||[]);setTotal(md.total||0);setJobs(jd.jobs||[]);
-  }catch(e){setError(e.message)}},[query,offset,sort]);
- useEffect(()=>{queueMicrotask(load);const t=setInterval(load,3500);return()=>clearInterval(t)},[load]);
+  }catch(e){if(e.name!=="AbortError"&&!controller.signal.aborted)setError(e.message)}},[query,offset,sort]);
+ useEffect(()=>{
+  queueMicrotask(load);
+  const t=setInterval(load,3500);
+  const visibility=()=>{if(!document.hidden)load();};
+  document.addEventListener("visibilitychange",visibility);
+  return()=>{clearInterval(t);document.removeEventListener("visibilitychange",visibility);activeRequest.current?.abort()};
+ },[load]);
  useEffect(()=>{let live=true;
   Promise.all([
    fetch("/api/benchmark/maintenance",{cache:"no-store"}).then(r=>r.ok?r.json():null),
@@ -45,7 +63,7 @@ export default function AllModelsPage(){
  async function action(type){
   const messages={
    "import-all":"Import catalog metadata from EVERY active provider account? Results stay in the database across page reloads. No paid inference is sent. Continue?",
-   "test-all":"Test up to "+maxModels+" enabled text models sequentially? Each model sends a real potentially paid inference. Results and job progress persist after closing this tab. Continue?",
+   "test-all":"Test up to "+maxModels+" text models, at most "+testMaxRequests+" dispatched requests and "+testMaxOutput+" output tokens per request? Estimated USD ceiling: "+testMaxUsd+". "+(testUnknownPrice?"WARNING: unknown-price models may incur additional uncapped real charges.":"Unknown-price models will NOT be dispatched.")+" Continue?",
    "benchmark-all":"Run measured "+benchProfile+" benchmark: "+benchModels+" models × "+benchRepeats+" real requests (limit "+benchMaxRequests+"). This may spend provider credits. Est. budget is not a guaranteed billing cap when provider prices/usage are missing. Continue?",
    "clear-imported":"Delete imported catalog rows? Native models, providers and API keys are retained.",
    "deactivate-all":"Deactivate all All Models catalog rows? Provider accounts are retained.",
@@ -56,10 +74,13 @@ export default function AllModelsPage(){
   try{const r=await fetch("/api/model-jobs",{method:"POST",headers:{"Content-Type":"application/json"},
     body:JSON.stringify({type,options:{maxModels:type==="benchmark-all"?benchModels:maxModels,
      allowPaid:["test-all","benchmark-all"].includes(type),
-     profile:benchProfile,repeats:benchRepeats,maxOutputTokens:benchMaxOutput,
+     profile:benchProfile,repeats:benchRepeats,
      concurrency:benchConcurrency,protocol:benchProtocol,
      modelIds:benchSelected.split(/[\n,]+/).map(x=>x.trim()).filter(Boolean),
-     maxRequests:benchMaxRequests,maxEstimatedUsd:benchMaxUsd}})});
+     maxRequests:type==="test-all"?testMaxRequests:benchMaxRequests,
+     maxEstimatedUsd:type==="test-all"?testMaxUsd:benchMaxUsd,
+     maxOutputTokens:type==="test-all"?testMaxOutput:benchMaxOutput,
+     allowUnknownPrice:type==="test-all"&&testUnknownPrice}})});
    const d=await r.json();if(!r.ok)throw Error(d.error||"Could not queue job");await load();
   }catch(e){setError(e.message)}finally{setBusy("")}
  }
@@ -74,7 +95,7 @@ export default function AllModelsPage(){
    });
    const data=await r.json();
    if(!r.ok)throw Error(data.error||"Unable to review configured pricing");
-   setPreflight(data);
+   setPreflight({key:preflightKey,data});
   }catch(e){setError(e.message);setPreflight(null)}
   finally{setBusy("")}
  }
@@ -99,7 +120,7 @@ export default function AllModelsPage(){
   <div className="flex flex-wrap gap-2">
    {[["import-all","Import All","cloud_download"],["test-all","Test All (up to "+maxModels+")","science"],
     ["clear-imported","Delete All (Imported)","delete_outline"],["deactivate-all","Deactivate All","block"],["activate-all","Activate All","check_circle"]].map(([kind,label,icon])=>
-    <button key={kind} type="button" onClick={()=>action(kind)} disabled={!!busy}
+    <button key={kind} type="button" onClick={()=>action(kind)} disabled={!!busy||(kind==="test-all"&&maxModels>testMaxRequests)}
      className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-2 text-xs hover:bg-sidebar disabled:opacity-40">
      <span className="material-symbols-outlined text-[17px]">{icon}</span>{busy===kind?"Queuing...":label}</button>)}
   </div>
@@ -108,6 +129,17 @@ export default function AllModelsPage(){
      onChange={e=>setMaxModels(Math.max(1,Math.min(10000,Number(e.target.value)||1)))}
      className="w-24 rounded border border-border bg-transparent px-2 py-1.5 text-text-main"/>
    </label>
+  <section className="rounded-xl border border-border bg-card p-3 space-y-2" aria-label="Test All safeguards">
+    <h2 className="text-sm font-semibold">Test All — paid-request limits</h2>
+    <div className="flex flex-wrap items-center gap-3 text-xs">
+      <label>Max dispatches <input aria-label="Test All maximum paid requests" className="ml-1 w-24 rounded border border-border bg-transparent p-2" type="number" min="1" max="10000" value={testMaxRequests} onChange={e=>setTestMaxRequests(Math.max(1,Math.min(10000,Number(e.target.value)||1)))}/></label>
+      <label>Estimated USD ceiling <input aria-label="Test All estimated USD ceiling" className="ml-1 w-20 rounded border border-border bg-transparent p-2" type="number" min="0.01" max="100" step="0.01" value={testMaxUsd} onChange={e=>setTestMaxUsd(Math.max(.01,Math.min(100,Number(e.target.value)||.01)))}/></label>
+      <label>Output tokens/request <input aria-label="Test All output token limit" className="ml-1 w-20 rounded border border-border bg-transparent p-2" type="number" min="16" max="1024" value={testMaxOutput} onChange={e=>setTestMaxOutput(Math.max(16,Math.min(1024,Number(e.target.value)||16)))}/></label>
+      <label className="flex items-center gap-2"><input aria-label="Test All allow unknown price" type="checkbox" checked={testUnknownPrice} onChange={e=>setTestUnknownPrice(e.target.checked)}/> Allow tests without known pricing (not cost-bounded)</label>
+    </div>
+    {maxModels>testMaxRequests&&<p role="alert" className="text-amber-500 text-xs">Requested model count exceeds maximum paid dispatches. Adjust a limit before starting.</p>}
+    <p className="text-xs text-text-muted">Server checks request count and configured-price estimates before each dispatch. The USD estimate is not a guaranteed provider invoice. Unpriced models are skipped unless explicitly allowed.</p>
+  </section>
   <section className="rounded-xl border border-border bg-card p-3 space-y-2" aria-label="Catalog Maintenance">
     <h2 className="text-sm font-semibold">Catalog freshness &amp; provider health</h2>
     {providerHealth&&<p className="text-xs text-text-muted">Providers: {providerHealth.totals?.providers} ·
@@ -174,19 +206,19 @@ export default function AllModelsPage(){
       {busy==="benchmark-all"?"Queueing...":"Benchmark All"}
     </button>
    </section>
-  {preflight&&<div role="status" className="space-y-2 rounded-lg border border-border p-3 text-xs">
-   <strong>Preflight (no inference): {preflight.plannedRequests} requests;
-     {preflight.pricedModels}/{preflight.selected} price cards known;
-     configured-price estimate USD {preflight.estimatedUsdConfiguredPrices}</strong>
-   <p className="text-text-muted">Assumes {preflight.inputTokensAssumed} input tokens/request.
+  {validPreflight&&<div role="status" className="space-y-2 rounded-lg border border-border p-3 text-xs">
+   <strong>Preflight (no inference): {validPreflight.plannedRequests} requests;
+     {validPreflight.pricedModels}/{validPreflight.selected} price cards known;
+     configured-price estimate USD {validPreflight.estimatedUsdConfiguredPrices}</strong>
+   <p className="text-text-muted">Assumes {validPreflight.inputTokensAssumed} input tokens/request.
      Not a guaranteed provider billing cap.</p>
    <div className="max-h-40 overflow-auto">
-    {(preflight.items||[]).map(x=><p key={x.modelId} className="border-b border-border/50 py-1">
+    {(validPreflight.items||[]).map(x=><p key={x.modelId} className="border-b border-border/50 py-1">
      {x.modelId}: {x.compatible?"Eligible":"Unsupported"}; {x.stale?"Stale catalog":"Recent catalog"};
      {x.estimatedUsdTotal===null?"Price unknown":"Est. USD "+x.estimatedUsdTotal}
     </p>)}
    </div>
-   {(preflight.warnings||[]).map((w,i)=><p key={i} className="text-amber-600">{w}</p>)}
+   {(validPreflight.warnings||[]).map((w,i)=><p key={i} className="text-amber-600">{w}</p>)}
   </div>}
   <p className="text-xs text-text-muted">Import All scans every active provider account and stores discovered models in PostgreSQL. Test All scans up to the configured number of enabled text models, stores each result and runs in the background even after closing the tab. Paid inference needs confirmation. Delete does not remove provider credentials.</p>
   {error&&<p role="alert" className="rounded border border-red-500/40 p-3 text-xs text-red-400">{error}</p>}
@@ -196,7 +228,7 @@ export default function AllModelsPage(){
     <div className="mb-2 rounded border border-border p-3 text-xs" key={j.id}>
      <div className="flex flex-wrap items-center justify-between gap-2">
       <strong>{j.type}</strong>
-      <span>{j.state} · {j.completed||0}/{j.total||0} accounts/models · {j.passed||0} passed · {j.failed||0} failed
+      <span>{j.state} · {j.completed||0}/{j.total||0} accounts/models · {j.passed||0} passed · {j.failed||0} failed · {j.skipped||0} skipped
         {j.type==="import-all"?" · "+(j.reportedModels||0)+" provider-advertised model entries":""}</span>
       <div className="flex gap-2">
        <button className="underline" onClick={()=>toggleJobDetails(j.id)}>

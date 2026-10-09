@@ -5,8 +5,9 @@ import { SignJWT } from "jose";
 import { getProviderConnections } from "../src/lib/db/repos/connectionsRepo.js";
 import { inferCatalogModelKind } from "../src/shared/utils/modelTestResult.js";
 import { modelDb,saveCatalogBatch,saveCatalogTest,deleteCatalog } from "../src/lib/models/modelControl.js";
-import { acquireJob,heartbeat,updateJob,saveJobItem,saveImportResult,nextJobItem,finishJobItem,createJob } from "../src/lib/models/modelJobs.js";
-import {claimDueMaintenance} from "../src/lib/models/modelMaintenance.js";
+import { acquireJob,heartbeat,updateJob,saveJobItem,saveImportResult,nextJobItem,finishJobItem,createJob,reserveTestDispatch } from "../src/lib/models/modelJobs.js";
+import {getPricingForModel} from "../src/lib/db/repos/pricingRepo.js";
+import {claimDueMaintenance,retryFailedMaintenanceClaim} from "../src/lib/models/modelMaintenance.js";
 import {createHash} from "node:crypto";
 import {BENCH_PROFILES} from "../src/lib/models/benchmarkMetrics.js";
 import {QUALITY_TASKS,QUALITY_SUITE_VERSION} from "../src/lib/models/benchmarkQuality.js";
@@ -144,8 +145,20 @@ async function processItem(job,item){
    status:summary.successes>0?200:503,error:summary.successes>0?null:"No successful benchmark responses"};
  }
  if(job.type==="test-all"){
+  const parts=String(item.modelid).split("/"),provider=parts.shift(),model=parts.join("/");
+  const card=await getPricingForModel(provider,model).catch(()=>null);
+  const inPrice=Number(card?.input),outPrice=Number(card?.output);
+  const priced=card?.input!=null&&card?.output!=null&&Number.isFinite(inPrice)&&Number.isFinite(outPrice)&&inPrice>=0&&outPrice>=0;
+  // Estimated ceiling from configured prices, not a guaranteed invoice.
+  const estimate=priced?(512*inPrice+job.options.maxOutputTokens*outPrice)/1_000_000:null;
+  const reservation=await reserveTestDispatch(job,{modelId:item.modelid,reservedUsd:estimate,estimated:priced});
+  if(!reservation.ok){
+   // A model never contacted is SKIPPED, not a failed connectivity test.
+   return {skipped:true,error:"Not dispatched: "+reservation.reason};
+  }
   const started=Date.now();
-  const data=await local("/api/models/test","POST",{model:item.modelid,kind:"llm"});
+  const data=await local("/api/models/test","POST",{model:item.modelid,kind:"llm",
+    maxOutputTokens:job.options.maxOutputTokens});
   const latencyMs=Number(data.latencyMs)||Date.now()-started;
   await saveCatalogTest(item.modelid,{...data,latencyMs});
   return {ok:data.ok===true,latencyMs,status:data.status,
@@ -209,9 +222,9 @@ async function execute(job){
     return;
    }
    await finishJobItem(item.id,result);
-   const totals=await db.get("SELECT COUNT(*) AS total,SUM(CASE WHEN state='success' THEN 1 ELSE 0 END) AS passed,SUM(CASE WHEN state='failed' THEN 1 ELSE 0 END) AS failed FROM modeljobitems WHERE jobid=?",[job.id]);
-   await updateJob(job.id,workerId,{completed:Number(totals.passed||0)+Number(totals.failed||0),
-    passed:Number(totals.passed||0),failed:Number(totals.failed||0)});
+   const totals=await db.get("SELECT COUNT(*) AS total,SUM(CASE WHEN state='success' THEN 1 ELSE 0 END) AS passed,SUM(CASE WHEN state='failed' THEN 1 ELSE 0 END) AS failed,SUM(CASE WHEN state='skipped' THEN 1 ELSE 0 END) AS skipped FROM modeljobitems WHERE jobid=?",[job.id]);
+   await updateJob(job.id,workerId,{completed:Number(totals.passed||0)+Number(totals.failed||0)+Number(totals.skipped||0),
+    passed:Number(totals.passed||0),failed:Number(totals.failed||0),skipped:Number(totals.skipped||0)});
    await sleep(job.type==="test-all"?500:200);
   }
   const db=await modelDb();
@@ -220,10 +233,10 @@ async function execute(job){
   if(Number(remaining.total)>0) {
    await db.run("UPDATE modeljobitems SET state='failed',error='Interrupted while in flight; manual retry required',updatedat=? WHERE jobid=? AND state='running'",[new Date().toISOString(),job.id]);
   }
-  const counts=await db.get("SELECT COUNT(*) AS total,SUM(CASE WHEN state='success' THEN 1 ELSE 0 END) AS passed,SUM(CASE WHEN state='failed' THEN 1 ELSE 0 END) AS failed FROM modeljobitems WHERE jobid=?",[job.id]);
-  await updateJob(job.id,workerId,{state:Number(counts.failed||0)?"completed_with_errors":"completed",
+  const counts=await db.get("SELECT COUNT(*) AS total,SUM(CASE WHEN state='success' THEN 1 ELSE 0 END) AS passed,SUM(CASE WHEN state='failed' THEN 1 ELSE 0 END) AS failed,SUM(CASE WHEN state='skipped' THEN 1 ELSE 0 END) AS skipped FROM modeljobitems WHERE jobid=?",[job.id]);
+  await updateJob(job.id,workerId,{state:Number(counts.failed||0)||Number(counts.skipped||0)?"completed_with_errors":"completed",
    total:Number(counts.total||0),completed:Number(counts.total||0),
-   passed:Number(counts.passed||0),failed:Number(counts.failed||0)});
+   passed:Number(counts.passed||0),failed:Number(counts.failed||0),skipped:Number(counts.skipped||0)});
  }catch(error){
   console.error("[model-worker] Job",job.id,"failed:",String(error.message||error).slice(0,180));
   await updateJob(job.id,workerId,{state:"failed",error:String(error.message||error).slice(0,180)}).catch(()=>{});
@@ -238,8 +251,13 @@ async function main(){
    if(Date.now()>=nextScheduleCheck){
     nextScheduleCheck=Date.now()+60000;
     if(await claimDueMaintenance()){
-     await createJob("import-all",{maxModels:10000});
-     console.log("[model-worker] User-enabled catalog refresh queued; no paid inference");
+     try{
+      await createJob("import-all",{maxModels:10000});
+      console.log("[model-worker] User-enabled catalog refresh queued; no paid inference");
+     }catch(error){
+      await retryFailedMaintenanceClaim();
+      throw error;
+     }
     }
    }
    const job=await acquireJob(workerId);

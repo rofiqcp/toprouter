@@ -52,7 +52,7 @@ export async function getInternalHeaders() {
   return headers;
 }
 
-export async function pingModelByKind(model, kind, baseUrl = `http://127.0.0.1:${process.env.PORT || UPDATER_CONFIG.appPort}`) {
+export async function pingModelByKind(model, kind, baseUrl = `http://127.0.0.1:${process.env.PORT || UPDATER_CONFIG.appPort}`, maxOutputTokens = 1024) {
   const headers = await getInternalHeaders();
   const start = Date.now();
 
@@ -141,7 +141,7 @@ export async function pingModelByKind(model, kind, baseUrl = `http://127.0.0.1:$
       // their budget on chain-of-thought before emitting an answer. A tiny probe like
       // max_tokens:16 starves the answer and yields a false "no choices" failure.
       // See issue #3010.
-      max_tokens: 1024,
+      max_tokens: Math.max(16,Math.min(1024,Number(maxOutputTokens)||1024)),
       stream: false,
       messages: [{ role: "user", content: "hi" }],
     }),

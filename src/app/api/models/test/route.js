@@ -8,9 +8,9 @@ export async function POST(request) {
  const access=await modelAdminAuth();
  if(!access.allowed)return NextResponse.json({error:"Dashboard login required"},{status:access.status,headers:privateHeaders});
   try {
-    const { model, kind } = await request.json();
+    const { model, kind, maxOutputTokens } = await request.json();
     if (!model) return NextResponse.json({ error: "Model required" }, { status: 400 });
-    const result = await pingModelByKind(model, kind || "llm");
+    const result = await pingModelByKind(model, kind || "llm", undefined,maxOutputTokens);
     return NextResponse.json(result);
   } catch (err) {
     return NextResponse.json({ ok: false, error: err.message }, { status: 500 });

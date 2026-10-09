@@ -40,7 +40,7 @@ try{
   'await saveImportResult(a.job.id+":fixture-account",a.job.id,3,"live");',
   'await finishJobItem(a.job.id+":fixture-account",{ok:true});',
   'await updateJob(a.job.id,"seed-import",{total:1,completed:1,passed:1,failed:0,state:"completed"});',
-  'const b=await createJob("test-all",{allowPaid:true,maxModels:3});await acquireJob("seed-test");',
+  'const b=await createJob("test-all",{allowPaid:true,maxModels:3,maxRequests:3,maxEstimatedUsd:1,maxOutputTokens:256,allowUnknownPrice:true});await acquireJob("seed-test");',
   'for(const m of models.slice(0,2)){await saveJobItem(b.job.id,{id:"fixture-ui/"+m,provider:"fixture-ui",modelid:"fixture-ui/"+m});',
   'await finishJobItem(b.job.id+":fixture-ui/"+m,{ok:m==="m000",status:m==="m000"?200:503,error:m==="m001"?"fixture HTTP 503":null});}',
   'await updateJob(b.job.id,"seed-test",{total:2,completed:2,passed:1,failed:1,state:"completed_with_errors"});',

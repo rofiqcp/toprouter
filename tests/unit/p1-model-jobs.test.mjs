@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {modelDb,cooldownPolicy,readHealth,recordHealth,claimProbe,saveCatalog,modelCatalog,saveCatalogTest,deleteCatalog} from "../../src/lib/models/modelControl.js";
-import {createJob,getJob,listJobs,jobAction,acquireJob,heartbeat,updateJob,saveJobItem,nextJobItem,finishJobItem} from "../../src/lib/models/modelJobs.js";
+import {createJob,getJob,listJobs,jobAction,acquireJob,heartbeat,updateJob,saveJobItem,nextJobItem,finishJobItem,reserveTestDispatch} from "../../src/lib/models/modelJobs.js";
 import {handleComboChat} from "../../open-sse/services/combo.js";
 const policy=cooldownPolicy({enabled:true,durationSeconds:5,threshold:2});
 const log={info(){},warn(){}};
@@ -149,4 +149,50 @@ test("P1 Test All persists and redacts provider bearer/API-key error content",as
  assert.ok(!x.models[0].error.includes("abcabcabc"));
  assert.ok(!x.models[0].error.includes("defdefdef"));
  assert.ok(x.models[0].error.includes("[redacted]"));
+});
+
+test("P0 global job constraint rejects simultaneous conflicting job types",async()=>{
+ const parallel=await Promise.allSettled([
+  createJob("import-all",{}),createJob("deactivate-all",{})
+ ]);
+ const ok=parallel.filter(x=>x.status==="fulfilled");
+ const rejected=parallel.filter(x=>x.status==="rejected");
+ assert.equal(ok.length,1,JSON.stringify(parallel.map(x=>x.status)));
+ assert.equal(rejected.length,1);
+ assert.match(String(rejected[0].reason),/job|active|conflict/i);
+ const db=await modelDb();
+ assert.equal(Number((await db.get("SELECT COUNT(*) AS n FROM modeljobs WHERE state='queued'")).n),1);
+ await assert.rejects(()=>jobAction(ok[0].value.job.id,"resume"),e=>e.status===409);
+ await assert.rejects(()=>jobAction("no-such-job","pause"),e=>e.status===404);
+ await db.run("UPDATE modeljobs SET state='cancelled' WHERE id=?",[ok[0].value.job.id]);
+});
+
+test("P0 Test All server rejects missing or invalid hard billing guards",async()=>{
+ await assert.rejects(()=>createJob("test-all",{allowPaid:true,maxModels:1000}),/maxRequests/);
+ await assert.rejects(()=>createJob("test-all",{allowPaid:true,maxModels:2,maxRequests:1,maxEstimatedUsd:1}),/request limit/);
+ await assert.rejects(()=>createJob("test-all",{allowPaid:true,maxModels:1,maxRequests:1,maxEstimatedUsd:0}),/USD ceiling/);
+});
+
+test("P0 paid dispatch ledger respects request cap and USD estimate under concurrency",async()=>{
+ const {job}=await createJob("test-all",{allowPaid:true,maxModels:2,maxRequests:2,
+   maxEstimatedUsd:0.15,maxOutputTokens:64});
+ const claimed=await acquireJob("P0-ledger-test");
+ assert.equal(claimed.id,job.id);
+ const unknown=await reserveTestDispatch(claimed,{modelId:"qa/u",estimated:false,reservedUsd:null});
+ assert.equal(unknown.ok,false);
+ const first=await reserveTestDispatch(claimed,{modelId:"qa/a",estimated:true,reservedUsd:0.1});
+ assert.equal(first.ok,true);
+ const competing=await Promise.all([
+  reserveTestDispatch(claimed,{modelId:"qa/b",estimated:true,reservedUsd:0.1}),
+  reserveTestDispatch(claimed,{modelId:"qa/c",estimated:true,reservedUsd:0.1})
+ ]);
+ assert.deepEqual(competing.map(x=>x.ok),[false,false]);
+ const second=await reserveTestDispatch(claimed,{modelId:"qa/d",estimated:true,reservedUsd:0.03});
+ assert.equal(second.ok,true);
+ const third=await reserveTestDispatch(claimed,{modelId:"qa/e",estimated:true,reservedUsd:0.001});
+ assert.equal(third.ok,false);
+ assert.match(third.reason,/request limit/);
+ const db=await modelDb();
+ assert.equal(Number((await db.get("SELECT COUNT(*) AS n FROM modeljobdispatches WHERE jobid=?",[job.id])).n),2);
+ await db.run("UPDATE modeljobs SET state='completed' WHERE id=?",[job.id]);
 });

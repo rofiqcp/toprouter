@@ -10,6 +10,11 @@ export async function modelDb(){
       "CREATE TABLE IF NOT EXISTS modeljobs(id TEXT PRIMARY KEY,type TEXT NOT NULL,state TEXT NOT NULL,options TEXT NOT NULL,total INTEGER NOT NULL DEFAULT 0,completed INTEGER NOT NULL DEFAULT 0,passed INTEGER NOT NULL DEFAULT 0,failed INTEGER NOT NULL DEFAULT 0,skipped INTEGER NOT NULL DEFAULT 0,leaseowner TEXT,leaseuntil TEXT,error TEXT,createdat TEXT NOT NULL,updatedat TEXT NOT NULL)",
       "CREATE INDEX IF NOT EXISTS mj_state ON modeljobs(state,createdat)",
       "CREATE UNIQUE INDEX IF NOT EXISTS mj_one_active_type ON modeljobs(type) WHERE state IN ('queued','running','paused','pausing','cancelling')",
+      // A single active catalog mutation job across ALL types, even when
+      // two different API processes insert concurrently.
+      "CREATE UNIQUE INDEX IF NOT EXISTS mj_one_active_global ON modeljobs((1)) WHERE state IN ('queued','running','paused','pausing','cancelling')",
+      "CREATE TABLE IF NOT EXISTS modeljobdispatches(id TEXT PRIMARY KEY,jobid TEXT NOT NULL,modelid TEXT NOT NULL,reservedusd REAL,estimated INTEGER NOT NULL,createdat TEXT NOT NULL)",
+      "CREATE INDEX IF NOT EXISTS mjd_job ON modeljobdispatches(jobid)",
       "CREATE TABLE IF NOT EXISTS modeljobitems(id TEXT PRIMARY KEY,jobid TEXT NOT NULL,provider TEXT,modelid TEXT,connectionid TEXT,state TEXT NOT NULL DEFAULT 'queued',latencyms INTEGER,httpstatus INTEGER,error TEXT,updatedat TEXT NOT NULL)",
       "CREATE INDEX IF NOT EXISTS mji_job ON modeljobitems(jobid,state)",
       "CREATE TABLE IF NOT EXISTS modeljobimportresults(itemid TEXT PRIMARY KEY,jobid TEXT NOT NULL,modelcount INTEGER NOT NULL,source TEXT NOT NULL,updatedat TEXT NOT NULL)",

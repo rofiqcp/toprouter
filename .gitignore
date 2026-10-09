@@ -164,3 +164,6 @@ database.json.*
 
 /.next-p1-persistence-prod/
 /.qa-p1-persistence/
+
+/.next-p0-safe-prod/
+/.qa-p0-safe/

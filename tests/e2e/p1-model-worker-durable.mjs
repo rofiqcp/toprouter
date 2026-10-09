@@ -74,7 +74,7 @@ try{
  assert.equal(imported.state,"completed",JSON.stringify(imported));
  assert.equal((await modelCatalog({provider:"fixture"})).total,3);
  console.log("FIXTURE_IMPORT_ALL_PASS",imported.completed,"items",3,"models");
- const second=await createJob("test-all",{maxModels:20,allowPaid:true});
+ const second=await createJob("test-all",{maxModels:20,maxRequests:20,maxEstimatedUsd:1,maxOutputTokens:256,allowUnknownPrice:true,allowPaid:true});
  await wait(async()=>(await getJob(second.job.id)).completed>=1);
  await jobAction(second.job.id,"pause");
  await wait(async()=>(await getJob(second.job.id)).state==="paused");

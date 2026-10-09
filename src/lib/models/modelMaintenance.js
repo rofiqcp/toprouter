@@ -1,5 +1,6 @@
 import {modelDb} from "./modelControl.js";
 let init;
+let lastClaim=null;
 const now=()=>Date.now();
 async function store(){
  if(!init)init=(async()=>{
@@ -30,5 +31,17 @@ export async function claimDueMaintenance(){
  if(Number(active?.n)>0)return false;
  const change=await db.run("UPDATE modelmaintenanceconfig SET nextatms=?,updatedat=? WHERE id='catalog' AND enabled=1 AND nextatms<=?",
  [String(at+cfg.intervalHours*3600_000),new Date(at).toISOString(),String(at)]);
+ if(change.changes===1)lastClaim={next:String(at+cfg.intervalHours*3600_000),updated:new Date(at).toISOString()};
  return change.changes===1;
+}
+
+// If creating the scheduled import job fails, do not silently skip an entire
+// refresh interval. Compare-and-swap prevents resetting operator-edited config.
+export async function retryFailedMaintenanceClaim(){
+ const claim=lastClaim;lastClaim=null;
+ if(!claim)return false;
+ const db=await store(),next=String(now()+60_000);
+ const changed=await db.run("UPDATE modelmaintenanceconfig SET nextatms=?,updatedat=? WHERE id='catalog' AND enabled=1 AND nextatms=? AND updatedat=?",
+   [next,new Date().toISOString(),claim.next,claim.updated]);
+ return changed.changes===1;
 }

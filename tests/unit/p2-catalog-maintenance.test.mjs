@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {modelDb,saveCatalog} from "../../src/lib/models/modelControl.js";
-import {readMaintenance,configureMaintenance,claimDueMaintenance} from "../../src/lib/models/modelMaintenance.js";
+import {readMaintenance,configureMaintenance,claimDueMaintenance,retryFailedMaintenanceClaim} from "../../src/lib/models/modelMaintenance.js";
 import {providerHealthSnapshot} from "../../src/lib/models/benchmarkProviderHealth.js";
 
 test("P2 catalog scheduler is disabled by default and only opt-in intervals accepted",async()=>{
@@ -17,6 +17,9 @@ test("P2 catalog scheduler is disabled by default and only opt-in intervals acce
  await db.run("UPDATE modelmaintenanceconfig SET nextatms='1' WHERE id='catalog'");
  assert.equal(await claimDueMaintenance(),true);
  assert.equal(await claimDueMaintenance(),false);
+ assert.equal(await retryFailedMaintenanceClaim(),true);
+ const scheduled=(await readMaintenance()).nextAtMs;
+ assert.ok(scheduled>Date.now()-1000 && scheduled<Date.now()+70000);
  const disabled=await configureMaintenance({enabled:false,intervalHours:24});
  assert.equal(disabled.enabled,false);
  assert.equal(await claimDueMaintenance(),false);
