@@ -1680,7 +1680,13 @@ export default function ProviderDetailPage() {
               )}
             </div>
             <p className="text-text-muted">
-              {connections.length} connection{connections.length === 1 ? "" : "s"}
+              {providerId === "opencode"
+                ? (openCodeStatus?.connected && openCodeStatus?.ready
+                  ? "Official OpenCode V2 native service connected"
+                  : openCodeStatus?.enabled && !openCodeStatus?.connected
+                    ? "Official OpenCode V2 native service offline"
+                    : "Checking official OpenCode V2 connection…")
+                : `${connections.length} connection${connections.length === 1 ? "" : "s"}`}
             </p>
           </div>
         </div>
@@ -1772,7 +1778,33 @@ export default function ProviderDetailPage() {
       )}
 
       {/* Connections */}
-      {isFreeNoAuth ? (
+      {providerId === "opencode" ? (
+        <Card>
+          <div className="flex items-start gap-3">
+            <div className="flex size-10 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary">
+              <span className="material-symbols-outlined text-[20px]">terminal</span>
+            </div>
+            <div>
+              <h2 className="text-sm font-medium">Official OpenCode V2 local connection</h2>
+              <p className="mt-1 text-xs text-text-muted">
+                Authentication is managed by the OpenCode CLI on sirobo, not through
+                TopRouter API keys. A separate provider connection or proxy pool is
+                not required. This is a private localhost integration.
+              </p>
+              <p className="mt-2 text-xs font-medium">
+                {openCodeStatus?.connected && openCodeStatus?.ready
+                  ? "Local bridge connected"
+                  : openCodeStatus?.enabled && !openCodeStatus.connected
+                    ? "Local bridge unavailable"
+                    : "Checking local bridge…"}
+                {openCodeStatus?.freeQuotaLimited
+                  ? " · Free account quota exhausted"
+                  : ""}
+              </p>
+            </div>
+          </div>
+        </Card>
+      ) : isFreeNoAuth ? (
         <NoAuthProxyCard providerId={providerId} />
       ) : (
         <Card>
