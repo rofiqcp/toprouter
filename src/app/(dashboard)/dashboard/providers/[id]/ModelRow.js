@@ -45,6 +45,12 @@ export default function ModelRow({
                 FREE
               </span>
             )}
+            {model.catalogStatus === "LISTED" && !ok && (
+              <span className="rounded bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-700 dark:text-amber-400"
+                    title="Listed by OpenCode, but inference not verified">
+                LISTED · UNVERIFIED
+              </span>
+            )}
           </div>
 
           <div className="mt-1 flex min-w-0 flex-wrap items-center gap-1.5">
@@ -64,7 +70,10 @@ export default function ModelRow({
               ) : (
                 <>
                   <span className={ok ? "font-medium text-green-600 dark:text-green-400" : "font-medium text-red-600 dark:text-red-400"}>
-                    {ok ? "SUCCESS" : "FAILED"}
+                    {ok ? "CALLABLE" : testResult.classification === "RATE_LIMITED" || testResult.status === 429
+                      ? "RATE LIMITED" : testResult.classification === "DEPRECATED" || testResult.status === 410
+                      ? "DEPRECATED" : testResult.classification === "UNAVAILABLE"
+                      ? "UNAVAILABLE" : "FAILED"}
                   </span>
                   <span className={testResult.accessed ? "text-green-600 dark:text-green-400" : "text-red-600 dark:text-red-400"}>
                     Accessed {testResult.accessed ? "✓" : "✕"}

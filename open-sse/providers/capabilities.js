@@ -156,6 +156,12 @@ const CODEX_GPT_56_DEFAULT_CAPS = { vision: true, reasoning: true, search: true,
  * Provider-specific capability overrides. Keyed by provider alias/id.
  */
 export const PROVIDER_CAPABILITIES = {
+  // OpenCode Free gateway requires OpenAI reasoning_effort rather than z.ai thinking.
+  // Upstream 9Router fix 32c5f30 (2026-10-23).
+  "opencode": {
+    "glm-5.3-flash-free": { vision: true, videoInput: true, pdf: true, reasoning: true, thinkingFormat: "openai", thinkingCanDisable: false, contextWindow: 1000000, maxOutput: 128000 },
+    "deepseek-v4.1-flash-free": { reasoning: true, thinkingFormat: "openai", thinkingCanDisable: true },
+  },
   // NVIDIA NIM is OpenAI-compatible → rejects MiniMax/GLM native `thinking` field.
   // Force openai reasoning_effort format for its reasoning models. #issue
   "nvidia": {

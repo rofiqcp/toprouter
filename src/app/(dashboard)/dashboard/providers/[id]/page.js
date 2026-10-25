@@ -160,9 +160,12 @@ export default function ProviderDetailPage() {
   const supportsApiKeyAuth = !!APIKEY_PROVIDERS[providerId] || authModes.includes("apikey");
   const isFreeNoAuth = !!FREE_PROVIDERS[providerId]?.noAuth;
   const staticModels = getModelsByProviderId(providerId);
-  const models = (providerId === "cursor" || providerId === "zed") && liveModels.length > 0
+  // For OpenCode, never fall back to stale built-in models if the live catalog is down.
+  const models = providerId === "opencode"
     ? liveModels
-    : staticModels;
+    : (providerId === "cursor" || providerId === "zed") && liveModels.length > 0
+      ? liveModels
+      : staticModels;
   const providerAlias = getProviderAlias(providerId);
   
   const isOpenAICompatible = isOpenAICompatibleProvider(providerId);
@@ -513,39 +516,41 @@ export default function ProviderDetailPage() {
   // the provider id or connection list changes — no polling, no loop.
   // Cursor path is statement-identical to before; zed adds error surfacing.
   useEffect(() => {
-    const isLiveCatalog = providerId === "cursor" || providerId === "zed";
+    const isLiveCatalog = providerId === "cursor" || providerId === "zed" || providerId === "opencode";
     if (!isLiveCatalog) {
       setLiveModels([]);
       return;
     }
 
-    const connection = connections.find((item) => item.isActive !== false);
+    const connection = providerId === "opencode"
+      ? { id: "opencode" }
+      : connections.find((item) => item.isActive !== false);
     if (!connection?.id) {
       setLiveModels([]);
-      if (providerId === "zed") setLiveModelsError(null);
+      if (providerId === "zed" || providerId === "opencode") setLiveModelsError(null);
       return;
     }
 
     let cancelled = false;
-    if (providerId === "zed") setLiveModelsError(null);
+    if (providerId === "zed" || providerId === "opencode") setLiveModelsError(null);
     fetch(`/api/providers/${connection.id}/models`, { cache: "no-store" })
       .then(async (res) => ({ ok: res.ok, data: await res.json().catch(() => null) }))
       .then(({ ok, data }) => {
         if (cancelled) return;
         if (ok && Array.isArray(data?.models) && data.models.length > 0) {
           setLiveModels(data.models);
-          if (providerId === "zed" && data?.warning) setLiveModelsError(data.warning);
+          if ((providerId === "zed" || providerId === "opencode") && data?.warning) setLiveModelsError(data.warning);
           return;
         }
-        if (providerId === "zed") {
+        if (providerId === "zed" || providerId === "opencode") {
           setLiveModels([]);
-          setLiveModelsError(data?.warning || data?.error || "Zed returned no live models.");
+          setLiveModelsError(data?.warning || data?.error || "The live model catalog is unavailable.");
         }
       })
       .catch(() => {
-        if (!cancelled && providerId === "zed") {
+        if (!cancelled && (providerId === "zed" || providerId === "opencode")) {
           setLiveModels([]);
-          setLiveModelsError("Failed to reach the Zed model catalog.");
+          setLiveModelsError("Failed to reach the live model catalog.");
         }
       });
 
@@ -1141,10 +1146,12 @@ export default function ProviderDetailPage() {
   };
 
   const getBuiltInLlmModels = () => {
-    const merged = [
-      ...models,
-      ...kiloFreeModels.filter((fm) => !models.some((model) => model.id === fm.id)),
-    ];
+    const merged = providerId === "opencode"
+      ? models
+      : [
+          ...models,
+          ...kiloFreeModels.filter((fm) => !models.some((model) => model.id === fm.id)),
+        ];
     const seen = new Set();
     return merged.filter((model) => {
       if (!model?.id || seen.has(model.id)) return false;
@@ -1155,13 +1162,19 @@ export default function ProviderDetailPage() {
     });
   };
 
-  const getAvailableCustomRows = () => getProviderCustomModelRows({
-    customModels,
-    modelAliases,
-    providerAlias: providerStorageAlias,
-    builtInModels: isCompatible ? [] : models,
-    type: "llm",
-  });
+  const getAvailableCustomRows = () => {
+    const rows = getProviderCustomModelRows({
+      customModels,
+      modelAliases,
+      providerAlias: providerStorageAlias,
+      builtInModels: isCompatible ? [] : models,
+      type: "llm",
+    });
+    if (providerId !== "opencode") return rows;
+    // Preserve historical saved models but do not offer retired custom IDs for testing.
+    const liveChatIds = new Set(liveModels.filter((model) => model.kind === "llm").map((model) => model.id));
+    return rows.filter((model) => liveChatIds.has(model.id));
+  };
 
   const getActiveAvailableModels = () => {
     const disabledSet = new Set(disabledModelIds);
@@ -1276,6 +1289,8 @@ export default function ProviderDetailPage() {
     const results = { ...modelTestResults };
     const ids = available.map((model) => model.id);
     let passed = 0;
+    let tested = 0;
+    let stoppedByRateLimit = false;
     setTestingAllModels(true);
     setModelsTestError("");
     setModelBatchSummary(null);
@@ -1289,7 +1304,9 @@ export default function ProviderDetailPage() {
 
         const result = await testOneAvailableModel(model.id);
         results[model.id] = result;
+        tested += 1;
         if (result.ok) passed += 1;
+        if (providerId === "opencode" && result.status === 429) stoppedByRateLimit = true;
         setModelTestResults({ ...results });
 
         const completed = index + 1;
@@ -1312,19 +1329,22 @@ export default function ProviderDetailPage() {
             `Test progress ${completed}/${available.length} could not be saved to database.`,
           );
         }
+        // The upstream has limited the free lane. Never burn the remaining probes.
+        if (stoppedByRateLimit) break;
       }
 
       const sortedOrder = sortModelIdsByTestResult(ids, results);
       setModelSortOrder(sortedOrder);
 
       const total = available.length;
-      const failed = total - passed;
+      const failed = tested - passed;
       const finalSummary = {
         type: "test",
         total,
-        completed: total,
+        completed: tested,
         passed,
         failed,
+        stoppedByRateLimit,
         testedAt: new Date().toISOString(),
       };
       const saved = await saveModelTestState(
@@ -1335,7 +1355,8 @@ export default function ProviderDetailPage() {
       );
       setModelBatchSummary(finalSummary);
       if (!saved) setModelsTestError("Detection finished, but results could not be saved to database.");
-      else if (failed > 0) setModelsTestError(`${failed} of ${total} models failed the test.`);
+      else if (stoppedByRateLimit) setModelsTestError(`OpenCode Free is rate-limited (429). Stopped after ${tested} test(s); ${total - tested} model(s) were not retried.`);
+      else if (failed > 0) setModelsTestError(`${failed} of ${tested} tested models failed the test.`);
     } catch (error) {
       setModelBatchSummary({ type: "error", text: error.message || "Test All failed" });
       setModelsTestError(error.message || "Test All failed");
@@ -1461,7 +1482,7 @@ export default function ProviderDetailPage() {
               }
               isTesting={testingModelIds.has(row.id)}
               isCustom={isCustomRow}
-              isFree={model.isFree === true || String(row.id).includes(":free")}
+              isFree={model.isFree === true || String(row.id).endsWith("-free") || String(row.id).includes(":free")}
               onDisable={!isCustomRow ? () => handleDisableModel(row.id) : undefined}
               caps={getCaps(`${providerId}/${row.id}`)}
               thinkingSuffix={resolveThinkingSuffix(row.id)}
@@ -1477,7 +1498,7 @@ export default function ProviderDetailPage() {
           Add Model
         </button>
 
-        {suggestedModels.length > 0 && (() => {
+        {providerId !== "opencode" && suggestedModels.length > 0 && (() => {
           const addedFullModels = new Set([
             ...Object.values(modelAliases),
             ...customModelRows.map((model) => model.fullModel),
@@ -1944,6 +1965,13 @@ export default function ProviderDetailPage() {
 
       {/* Models */}
       <Card>
+        {providerId === "opencode" && (
+          <p className="mb-3 text-xs text-amber-600 dark:text-amber-400">
+            OpenCode Free: Connection Test checks the model catalog only; it does not verify inference.
+            LISTED is not the same as CALLABLE. Deprecated/custom model history is preserved but hidden
+            from the active list. Test All stops immediately on HTTP 429. Jev System One is not a chat model.
+          </p>
+        )}
         <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-center gap-3">
             <h2 className="text-lg font-semibold">
@@ -2006,7 +2034,9 @@ export default function ProviderDetailPage() {
             );
           })()}
         </div>
-        {modelBatchSummary && (
+        {modelBatchSummary &&
+         !(providerId === "opencode" && modelBatchSummary.type === "test" &&
+           modelBatchSummary.total !== getActiveAvailableModels().length) && (
           <div className={`mb-3 rounded-lg border px-3 py-2 text-xs ${
             modelBatchSummary.type === "error"
               ? "border-red-500/30 bg-red-500/5 text-red-600 dark:text-red-400"
@@ -2019,7 +2049,9 @@ export default function ProviderDetailPage() {
               <>Imported {modelBatchSummary.imported} new model(s) from {modelBatchSummary.total} returned by /models. {modelBatchSummary.skipped} already existed or were skipped.{modelBatchSummary.warning ? ` ${modelBatchSummary.warning}` : ""}</>
             )}
             {modelBatchSummary.type === "test" && (
-              <>Tested {modelBatchSummary.total} models one-by-one: {modelBatchSummary.passed} passed, {modelBatchSummary.failed} failed. Models are now sorted by fastest successful reply.</>
+              <>{modelBatchSummary.stoppedByRateLimit
+                ? `Paused after ${modelBatchSummary.completed}/${modelBatchSummary.total} tests: OpenCode Free returned HTTP 429 (usage limit). ${modelBatchSummary.total - modelBatchSummary.completed} models were not tested.`
+                : `Tested ${modelBatchSummary.completed} models: ${modelBatchSummary.passed} passed, ${modelBatchSummary.failed} failed. Models sorted by fastest successful reply.`}</>
             )}
             {modelBatchSummary.type === "test-progress" && (
               <>Saved Test All checkpoint: {modelBatchSummary.completed}/{modelBatchSummary.total} completed, {modelBatchSummary.passed} passed, {modelBatchSummary.failed} failed. Completed model results were restored from the database.</>
@@ -2059,7 +2091,7 @@ export default function ProviderDetailPage() {
             })()}
           </div>
         )}
-        {providerId === "zed" && !!liveModelsError && (
+        {(providerId === "zed" || providerId === "opencode") && !!liveModelsError && (
           <p className="text-xs text-red-500 mb-3 break-words">{liveModelsError}</p>
         )}
         {renderModelsSection()}

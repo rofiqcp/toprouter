@@ -27,6 +27,8 @@ function cleanResult(value) {
     replied: value.replied === true,
     error: typeof value.error === "string" ? value.error.slice(0, MAX_TEXT) : null,
     note: typeof value.note === "string" ? value.note.slice(0, MAX_TEXT) : null,
+    classification: ["CALLABLE", "RATE_LIMITED", "DEPRECATED", "UNAVAILABLE", "INVALID_PAYLOAD", "ACCESS_DENIED", "INFERENCE_ERROR"].includes(value.classification)
+      ? value.classification : null,
   };
 }
 
@@ -45,6 +47,7 @@ function cleanSummary(value) {
     completed: int(value.completed),
     passed: int(value.passed),
     failed: int(value.failed),
+    stoppedByRateLimit: value.stoppedByRateLimit === true,
     testedAt: typeof value.testedAt === "string" ? value.testedAt.slice(0, 64) : null,
   };
 }

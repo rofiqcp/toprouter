@@ -35,6 +35,10 @@ export function normalizeModelTestResult(data, fallbackLatencyMs = null) {
     replied: data?.replied ?? ok,
     error: data?.error || null,
     note: data?.note || null,
+    classification: data?.classification || (Number(data?.status) === 429 ? "RATE_LIMITED"
+      : Number(data?.status) === 410 ? "DEPRECATED"
+      : Number(data?.status) === 400 && /model is unavailable/i.test(String(data?.error || "")) ? "UNAVAILABLE"
+      : ok ? "CALLABLE" : "INFERENCE_ERROR"),
   };
 }
 

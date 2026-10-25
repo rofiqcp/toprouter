@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { getOpenCodeFreeCatalog } from "open-sse/services/opencodeFreeCatalog.js";
 import { getProviderConnectionById } from "@/models";
 import { AI_PROVIDERS, isOpenAICompatibleProvider, isAnthropicCompatibleProvider } from "@/shared/constants/providers";
 import { GEMINI_CONFIG, ZED_HOSTED_CONFIG } from "@/lib/oauth/constants/oauth";
@@ -594,6 +595,17 @@ const PROVIDER_MODELS_CONFIG = {
 export async function GET(request, { params }) {
   try {
     const { id } = await params;
+    // OpenCode public catalog: do not fall back to deprecated static provider models.
+    if (id === "opencode") {
+      try {
+        const catalog = await getOpenCodeFreeCatalog();
+        return NextResponse.json({ provider: "opencode", connectionId: "virtual-opencode", ...catalog },
+          { headers: { "Cache-Control": "private, no-store" } });
+      } catch {
+        return NextResponse.json({ error: "Live OpenCode catalog unavailable; no model was verified." },
+          { status: 503, headers: { "Cache-Control": "no-store" } });
+      }
+    }
     let connection = await getProviderConnectionById(id);
 
     // No-auth providers may not have a persisted connection at all. Allow the
