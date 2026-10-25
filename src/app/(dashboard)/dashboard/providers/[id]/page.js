@@ -1477,8 +1477,7 @@ export default function ProviderDetailPage() {
               testResult={modelTestResults[row.id]}
               onTest={
                 modelTestHydratedProvider === providerStorageAlias &&
-                (connections.length > 0 || isFreeNoAuth) &&
-                providerId !== "opencode"
+                (connections.length > 0 || isFreeNoAuth)
                   ? () => handleTestModel(row.id)
                   : undefined
               }
@@ -1970,10 +1969,11 @@ export default function ProviderDetailPage() {
         {providerId === "opencode" && (
           <div className="mb-3 text-xs text-amber-700 dark:text-amber-400">
             <p>
-              OpenCode Free models run in the official OpenCode application. Its public model catalog
-              does not grant free-tier access to third-party APIs such as TopRouter. Connection Test
-              confirms catalog access only; LISTED is not CALLABLE. A local cooldown is not an upstream
-              HTTP 429 response for untested models.
+              OpenCode Free is connected through the official OpenCode V2 service on sirobo,
+              using the authenticated Personal Console account. TopRouter talks only to its
+              private local adapter; it does not call the public Free API directly.
+              Test a model to verify it is CALLABLE. LISTED means catalog only; upstream
+              usage limits can still apply. This adapter currently supports text chat, not tool calls.
             </p>
             <a href="https://opencode.ai/docs/console/models/" target="_blank" rel="noreferrer"
                className="mt-1 inline-block underline">Official OpenCode free model policy</a>
@@ -2017,9 +2017,9 @@ export default function ProviderDetailPage() {
                   variant="secondary"
                   icon="science"
                   onClick={handleTestAllAvailableModels}
-                  disabled={providerId === "opencode" || activeModels.length === 0 || testingAllModels || importingAllModels}
+                  disabled={activeModels.length === 0 || testingAllModels || importingAllModels}
                   title={providerId === "opencode"
-                    ? "Free-tier inference is supported in the official OpenCode app, not TopRouter API testing."
+                    ? "Verify free models through the authenticated local OpenCode V2 bridge; stop on rate limit."
                     : "Test all active provider models"}
                 >
                   {testingAllModels

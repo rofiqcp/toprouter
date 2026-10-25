@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import fs from "node:fs";
 import { BaseExecutor } from "./base.js";
 import { PROVIDERS } from "../config/providers.js";
 import { MEMORY_CONFIG } from "../config/runtimeConfig.js";
@@ -471,6 +472,11 @@ export class OpenCodeExecutor extends BaseExecutor {
   }
 
   transformRequest(model, body, stream, credentials) {
+    // The private bridge uses the official, signed-in OpenCode V2 API.
+    // Do not spoof desktop headers, mint fake upstream sessions, or inject decoy tools.
+    if (process.env.OPENCODE_LOCAL_BRIDGE_URL) {
+      return { ...body, model: baseModelId(model || body?.model), stream: true };
+    }
     if (body && typeof body === "object" && model && !body.model) body.model = model;
     // Zen rejects non-streaming requests on free models with 403 FreeTierError;
     // always stream upstream and let the handler layer aggregate for non-stream clients.
@@ -513,13 +519,23 @@ export class OpenCodeExecutor extends BaseExecutor {
   }
 
   buildUrl(model) {
-    const base = this.config.baseUrl;
+    const base = process.env.OPENCODE_LOCAL_BRIDGE_URL || this.config.baseUrl;
     if (isResponsesModel(model)) return `${base}/zen/v1/responses`;
     if (isMessagesModel(model)) return `${base}/zen/v1/messages`;
     return `${base}/zen/v1/chat/completions`;
   }
 
   buildHeaders(credentials, stream = true, url = "") {
+    if (process.env.OPENCODE_LOCAL_BRIDGE_URL) {
+      // Server-side only: secret never appears in the dashboard or model catalog.
+      const secretFile = "/home/sirobo/.config/opencode/toprouter-native-bridge-secret.json";
+      const key = JSON.parse(fs.readFileSync(secretFile, "utf8")).bridgeToken;
+      return {
+        "Content-Type": "application/json",
+        Authorization: "Bearer " + key,
+        Accept: stream ? "text/event-stream" : "*/*",
+      };
+    }
     const raw = credentials?.rawHeaders || {};
     const lower = {};
     for (const [k, v] of Object.entries(raw)) lower[k.toLowerCase()] = v;
