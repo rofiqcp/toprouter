@@ -19,13 +19,12 @@ export default function ModelRow({
 }) {
   const displayModel = thinkingSuffix ? `${fullModel}(${thinkingSuffix})` : fullModel;
   const ok = testResult?.ok === true;
-  const failed = !!testResult && !ok;
-  const borderColor = ok
-    ? "border-green-500/40"
-    : failed
-      ? "border-red-500/40"
-      : "border-border";
-  const iconColor = ok ? "#22c55e" : failed ? "#ef4444" : undefined;
+  const localCooldown = testResult?.classification === "LOCAL_COOLDOWN";
+  const failed = !!testResult && !ok && !localCooldown;
+  const borderColor = ok ? "border-green-500/40"
+    : localCooldown ? "border-amber-500/30"
+    : failed ? "border-red-500/40" : "border-border";
+  const iconColor = ok ? "#22c55e" : localCooldown ? "#d97706" : failed ? "#ef4444" : undefined;
 
   return (
     <div className={`group w-full min-w-0 rounded-lg border p-3 ${borderColor} hover:bg-sidebar/50`}>
@@ -34,7 +33,7 @@ export default function ModelRow({
           className="material-symbols-outlined mt-0.5 shrink-0 text-base text-text-muted"
           style={iconColor ? { color: iconColor } : undefined}
         >
-          {isTesting ? "progress_activity" : ok ? "check_circle" : failed ? "cancel" : "smart_toy"}
+          {isTesting ? "progress_activity" : ok ? "check_circle" : localCooldown ? "schedule" : failed ? "cancel" : "smart_toy"}
         </span>
 
         <div className="min-w-0 flex-1">
@@ -70,18 +69,24 @@ export default function ModelRow({
               ) : (
                 <>
                   <span className={ok ? "font-medium text-green-600 dark:text-green-400" : "font-medium text-red-600 dark:text-red-400"}>
-                    {ok ? "CALLABLE" : testResult.classification === "RATE_LIMITED" || testResult.status === 429
+                    {localCooldown ? "NOT TESTED" : ok ? "CALLABLE" : testResult.classification === "RATE_LIMITED" || testResult.status === 429
                       ? "RATE LIMITED" : testResult.classification === "DEPRECATED" || testResult.status === 410
                       ? "DEPRECATED" : testResult.classification === "UNAVAILABLE"
                       ? "UNAVAILABLE" : "FAILED"}
                   </span>
-                  <span className={testResult.accessed ? "text-green-600 dark:text-green-400" : "text-red-600 dark:text-red-400"}>
-                    Accessed {testResult.accessed ? "✓" : "✕"}
-                  </span>
-                  <span className={testResult.replied ? "text-green-600 dark:text-green-400" : "text-red-600 dark:text-red-400"}>
-                    Reply {testResult.replied ? "✓" : "✕"}
-                  </span>
-                  <span className="font-mono text-text-muted">{formatLatencySeconds(testResult.latencyMs)}</span>
+                  {localCooldown ? (
+                    <span className="text-amber-700 dark:text-amber-400">Paused locally — no upstream request</span>
+                  ) : (
+                    <>
+                      <span className={testResult.accessed ? "text-green-600 dark:text-green-400" : "text-red-600 dark:text-red-400"}>
+                        Accessed {testResult.accessed ? "✓" : "✕"}
+                      </span>
+                      <span className={testResult.replied ? "text-green-600 dark:text-green-400" : "text-red-600 dark:text-red-400"}>
+                        Reply {testResult.replied ? "✓" : "✕"}
+                      </span>
+                      <span className="font-mono text-text-muted">{formatLatencySeconds(testResult.latencyMs)}</span>
+                    </>
+                  )}
                   {testResult.status && <span className="text-text-muted">HTTP {testResult.status}</span>}
                   {testResult.note && <span className="text-text-muted">{testResult.note}</span>}
                 </>

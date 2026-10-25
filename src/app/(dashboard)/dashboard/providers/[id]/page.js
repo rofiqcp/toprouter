@@ -1304,18 +1304,19 @@ export default function ProviderDetailPage() {
 
         const result = await testOneAvailableModel(model.id);
         results[model.id] = result;
-        tested += 1;
+        const locallyPaused = result.classification === "LOCAL_COOLDOWN";
+        if (!locallyPaused) tested += 1;
         if (result.ok) passed += 1;
-        if (providerId === "opencode" && result.status === 429) stoppedByRateLimit = true;
+        if (providerId === "opencode" && (result.status === 429 || locallyPaused)) stoppedByRateLimit = true;
         setModelTestResults({ ...results });
 
         const completed = index + 1;
         const checkpointSummary = {
           type: "test-progress",
           total: available.length,
-          completed,
+          completed: tested,
           passed,
-          failed: completed - passed,
+          failed: tested - passed,
           testedAt: new Date().toISOString(),
         };
         const checkpointSaved = await saveModelTestState(
@@ -1355,7 +1356,7 @@ export default function ProviderDetailPage() {
       );
       setModelBatchSummary(finalSummary);
       if (!saved) setModelsTestError("Detection finished, but results could not be saved to database.");
-      else if (stoppedByRateLimit) setModelsTestError(`OpenCode Free is rate-limited (429). Stopped after ${tested} test(s); ${total - tested} model(s) were not retried.`);
+      else if (stoppedByRateLimit) setModelsTestError(`OpenCode Free testing paused after ${tested} actual test(s); ${total - tested} model(s) were not sent upstream.`);
       else if (failed > 0) setModelsTestError(`${failed} of ${tested} tested models failed the test.`);
     } catch (error) {
       setModelBatchSummary({ type: "error", text: error.message || "Test All failed" });
@@ -1476,7 +1477,8 @@ export default function ProviderDetailPage() {
               testResult={modelTestResults[row.id]}
               onTest={
                 modelTestHydratedProvider === providerStorageAlias &&
-                (connections.length > 0 || isFreeNoAuth)
+                (connections.length > 0 || isFreeNoAuth) &&
+                providerId !== "opencode"
                   ? () => handleTestModel(row.id)
                   : undefined
               }
@@ -1966,11 +1968,16 @@ export default function ProviderDetailPage() {
       {/* Models */}
       <Card>
         {providerId === "opencode" && (
-          <p className="mb-3 text-xs text-amber-600 dark:text-amber-400">
-            OpenCode Free: Connection Test checks the model catalog only; it does not verify inference.
-            LISTED is not the same as CALLABLE. Deprecated/custom model history is preserved but hidden
-            from the active list. Test All stops immediately on HTTP 429. Jev System One is not a chat model.
-          </p>
+          <div className="mb-3 text-xs text-amber-700 dark:text-amber-400">
+            <p>
+              OpenCode Free models run in the official OpenCode application. Its public model catalog
+              does not grant free-tier access to third-party APIs such as TopRouter. Connection Test
+              confirms catalog access only; LISTED is not CALLABLE. A local cooldown is not an upstream
+              HTTP 429 response for untested models.
+            </p>
+            <a href="https://opencode.ai/docs/console/models/" target="_blank" rel="noreferrer"
+               className="mt-1 inline-block underline">Official OpenCode free model policy</a>
+          </div>
         )}
         <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-center gap-3">
@@ -2010,7 +2017,10 @@ export default function ProviderDetailPage() {
                   variant="secondary"
                   icon="science"
                   onClick={handleTestAllAvailableModels}
-                  disabled={activeModels.length === 0 || testingAllModels || importingAllModels}
+                  disabled={providerId === "opencode" || activeModels.length === 0 || testingAllModels || importingAllModels}
+                  title={providerId === "opencode"
+                    ? "Free-tier inference is supported in the official OpenCode app, not TopRouter API testing."
+                    : "Test all active provider models"}
                 >
                   {testingAllModels
                     ? `Testing ${testingAllProgress.current}/${testingAllProgress.total}`
@@ -2050,7 +2060,7 @@ export default function ProviderDetailPage() {
             )}
             {modelBatchSummary.type === "test" && (
               <>{modelBatchSummary.stoppedByRateLimit
-                ? `Paused after ${modelBatchSummary.completed}/${modelBatchSummary.total} tests: OpenCode Free returned HTTP 429 (usage limit). ${modelBatchSummary.total - modelBatchSummary.completed} models were not tested.`
+                ? `Stopped after ${modelBatchSummary.completed}/${modelBatchSummary.total} upstream tests because OpenCode Free was previously rate-limited or a local cooldown is active. Untested models must not be shown as upstream failures.`
                 : `Tested ${modelBatchSummary.completed} models: ${modelBatchSummary.passed} passed, ${modelBatchSummary.failed} failed. Models sorted by fastest successful reply.`}</>
             )}
             {modelBatchSummary.type === "test-progress" && (

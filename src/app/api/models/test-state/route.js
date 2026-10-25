@@ -27,8 +27,9 @@ function cleanResult(value) {
     replied: value.replied === true,
     error: typeof value.error === "string" ? value.error.slice(0, MAX_TEXT) : null,
     note: typeof value.note === "string" ? value.note.slice(0, MAX_TEXT) : null,
-    classification: ["CALLABLE", "RATE_LIMITED", "DEPRECATED", "UNAVAILABLE", "INVALID_PAYLOAD", "ACCESS_DENIED", "INFERENCE_ERROR"].includes(value.classification)
+    classification: ["CALLABLE", "RATE_LIMITED", "DEPRECATED", "UNAVAILABLE", "INVALID_PAYLOAD", "ACCESS_DENIED", "INFERENCE_ERROR", "LOCAL_COOLDOWN"].includes(value.classification)
       ? value.classification : null,
+    source: value.source === "toprouter_guard" ? "toprouter_guard" : null,
   };
 }
 

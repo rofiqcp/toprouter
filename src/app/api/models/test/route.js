@@ -33,9 +33,13 @@ export async function POST(request) {
       if (listed.kind !== "llm") return NextResponse.json({ ok: false, accessed: false, replied: false, status: 400,
         error: "Model uses a non-chat endpoint; Chat Completions test is not supported." });
       const guard = openCodeProbeCooldown();
-      if (guard.blocked) return NextResponse.json({ ok: false, accessed: false, replied: false, status: 429,
-        error: "OpenCode free quota cooldown active. Tests are paused to prevent repeated 429 requests.",
-        retryAfterMs: guard.remainingMs });
+      if (guard.blocked) return NextResponse.json({
+        ok: false, accessed: false, replied: false, status: null,
+        source: "toprouter_guard", classification: "LOCAL_COOLDOWN",
+        note: "Not sent to OpenCode",
+        error: "TopRouter paused the diagnostic after an earlier upstream rate limit. This model was not tested.",
+        retryAfterMs: guard.remainingMs,
+      }, { headers: { "Cache-Control": "no-store" } });
     }
     const result = await pingModelByKind(model, kind || "llm", undefined, maxOutputTokens);
     if (isOpenCodeFree) {
