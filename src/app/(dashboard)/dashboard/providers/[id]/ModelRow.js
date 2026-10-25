@@ -88,13 +88,13 @@ export default function ModelRow({
                     </>
                   )}
                   {testResult.status && <span className="text-text-muted">HTTP {testResult.status}</span>}
-                  {testResult.note && <span className="text-text-muted">{testResult.note}</span>}
+                  {!localCooldown && testResult.note && <span className="text-text-muted">{testResult.note}</span>}
                 </>
               )}
             </div>
           )}
 
-          {testResult?.error && (
+          {testResult?.error && !localCooldown && (
             <p className="mt-1 break-words text-[10px] text-red-500" title={testResult.error}>
               {testResult.error}
             </p>

@@ -80,6 +80,7 @@ export default function ProviderDetailPage() {
   const [liveModels, setLiveModels] = useState([]);
   // Live-catalog fetch warning/error (surfaced for zed only; cursor behavior unchanged).
   const [liveModelsError, setLiveModelsError] = useState(null);
+  const [openCodeStatus, setOpenCodeStatus] = useState(null);
   const [kiloFreeModels, setKiloFreeModels] = useState([]);
   const [disabledModelIds, setDisabledModelIds] = useState([]);
   const [confirmState, setConfirmState] = useState(null);
@@ -189,6 +190,30 @@ export default function ProviderDetailPage() {
     return levels && levels.includes(thinkingMode) ? thinkingMode : null;
   };
   const providerStorageAlias = isCompatible ? providerId : providerAlias;
+
+  const refreshOpenCodeStatus = useCallback(async () => {
+    if (providerId !== "opencode") return null;
+    try {
+      const res = await fetch("/api/providers/opencode/status", { cache: "no-store" });
+      const data = await res.json();
+      if (data?.enabled !== undefined) {
+        setOpenCodeStatus(data);
+        return data;
+      }
+      setOpenCodeStatus({ enabled: true, connected: false, ready: false });
+    } catch {
+      setOpenCodeStatus({ enabled: true, connected: false, ready: false });
+    }
+    return null;
+  }, [providerId]);
+
+  useEffect(() => {
+    if (providerId !== "opencode") return undefined;
+    refreshOpenCodeStatus();
+    const interval = setInterval(refreshOpenCodeStatus, 60_000);
+    return () => clearInterval(interval);
+  }, [providerId, refreshOpenCodeStatus]);
+
   // Union of levels across this provider's reasoning models — drives the level picker options.
   // Include custom models too (e.g. manually added gpt-5.6-sol → max).
   const providerThinkingLevels = (() => {
@@ -1121,6 +1146,13 @@ export default function ProviderDetailPage() {
   };
 
   const handleTestModel = async (modelId) => {
+    if (providerId === "opencode" && (
+      openCodeStatus?.freeQuotaLimited ||
+      (openCodeStatus?.enabled && (!openCodeStatus.connected || !openCodeStatus.ready))
+    )) {
+      setModelsTestError("OpenCode V2 is unavailable or the account's Free quota is exhausted. No upstream test sent.");
+      return;
+    }
     if (
       modelTestHydratedProvider !== providerStorageAlias ||
       testingModelIds.has(modelId) ||
@@ -1275,6 +1307,15 @@ export default function ProviderDetailPage() {
     ) return;
     const available = getActiveAvailableModels();
     if (available.length === 0) return;
+    if (providerId === "opencode") {
+      const status = await refreshOpenCodeStatus();
+      if (!status?.enabled || !status.connected || !status.ready || status.freeQuotaLimited) {
+        setModelsTestError(status?.freeQuotaLimited
+          ? "OpenCode Free quota is exhausted. No models were tested; see the quota reset estimate above."
+          : "OpenCode V2 native bridge is not ready. No models were tested.");
+        return;
+      }
+    }
 
     const hasConnection =
       connections.some((connection) => connection.isActive !== false) || connections.length > 0;
@@ -1477,7 +1518,9 @@ export default function ProviderDetailPage() {
               testResult={modelTestResults[row.id]}
               onTest={
                 modelTestHydratedProvider === providerStorageAlias &&
-                (connections.length > 0 || isFreeNoAuth)
+                (connections.length > 0 || isFreeNoAuth) &&
+                !(providerId === "opencode" &&
+                  (!openCodeStatus?.connected || !openCodeStatus?.ready || openCodeStatus?.freeQuotaLimited))
                   ? () => handleTestModel(row.id)
                   : undefined
               }
@@ -1969,14 +2012,37 @@ export default function ProviderDetailPage() {
         {providerId === "opencode" && (
           <div className="mb-3 text-xs text-amber-700 dark:text-amber-400">
             <p>
-              OpenCode Free is connected through the official OpenCode V2 service on sirobo,
-              using the authenticated Personal Console account. TopRouter talks only to its
-              private local adapter; it does not call the public Free API directly.
-              Test a model to verify it is CALLABLE. LISTED means catalog only; upstream
-              usage limits can still apply. This adapter currently supports text chat, not tool calls.
+              OpenCode Free uses the signed-in official OpenCode V2 local service on sirobo.
+              LISTED means catalog entry, not a successful inference. The bridge supports
+              text chat only; model tools are disabled. All requests remain subject to
+              the upstream account's Free usage limits.
             </p>
-            <a href="https://opencode.ai/docs/console/models/" target="_blank" rel="noreferrer"
-               className="mt-1 inline-block underline">Official OpenCode free model policy</a>
+            {openCodeStatus?.freeQuotaLimited ? (
+              <p className="mt-2 font-medium">
+                OpenCode Free account quota exhausted. Test requests are disabled without
+                contacting upstream.
+                {openCodeStatus.retryAt && (
+                  <> Estimated retry: {new Date(openCodeStatus.retryAt).toLocaleString("id-ID", {
+                    timeZone: "Asia/Jakarta", day: "numeric", month: "long", year: "numeric",
+                    hour: "2-digit", minute: "2-digit"
+                  })} WIB (not guaranteed).</>
+                )}
+              </p>
+            ) : openCodeStatus?.enabled && (!openCodeStatus.connected || !openCodeStatus.ready) ? (
+              <p className="mt-2 font-medium">Local OpenCode V2 bridge is offline. Model testing is unavailable.</p>
+            ) : openCodeStatus?.connected && openCodeStatus?.ready ? (
+              <p className="mt-2">OpenCode V2 service connected. Individual model inference has to be tested.</p>
+            ) : (
+              <p className="mt-2">Checking OpenCode V2 account and quota status…</p>
+            )}
+            <div className="mt-2 flex flex-wrap items-center gap-3">
+              <button type="button" onClick={refreshOpenCodeStatus}
+                className="underline" title="Recheck the official OpenCode local bridge status">
+                Refresh quota status
+              </button>
+              <a href="https://opencode.ai/docs/console/models/" target="_blank" rel="noreferrer"
+                className="underline">Official OpenCode free model policy</a>
+            </div>
           </div>
         )}
         <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
@@ -2017,9 +2083,13 @@ export default function ProviderDetailPage() {
                   variant="secondary"
                   icon="science"
                   onClick={handleTestAllAvailableModels}
-                  disabled={activeModels.length === 0 || testingAllModels || importingAllModels}
+                  disabled={activeModels.length === 0 || testingAllModels || importingAllModels ||
+                    (providerId === "opencode" && (!openCodeStatus?.connected ||
+                      !openCodeStatus?.ready || openCodeStatus?.freeQuotaLimited))}
                   title={providerId === "opencode"
-                    ? "Verify free models through the authenticated local OpenCode V2 bridge; stop on rate limit."
+                    ? (openCodeStatus?.freeQuotaLimited
+                      ? "Official OpenCode Free account quota exhausted; wait for its reset."
+                      : "Verify free models through the authenticated local OpenCode V2 bridge; stop on rate limit.")
                     : "Test all active provider models"}
                 >
                   {testingAllModels
@@ -2046,7 +2116,8 @@ export default function ProviderDetailPage() {
         </div>
         {modelBatchSummary &&
          !(providerId === "opencode" && modelBatchSummary.type === "test" &&
-           modelBatchSummary.total !== getActiveAvailableModels().length) && (
+           (modelBatchSummary.total !== getActiveAvailableModels().length ||
+            (modelBatchSummary.completed === 0 && modelBatchSummary.stoppedByRateLimit))) && (
           <div className={`mb-3 rounded-lg border px-3 py-2 text-xs ${
             modelBatchSummary.type === "error"
               ? "border-red-500/30 bg-red-500/5 text-red-600 dark:text-red-400"
