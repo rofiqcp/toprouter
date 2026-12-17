@@ -355,7 +355,10 @@ async function getDispatcher(proxyUrl, insecure = false, forceFreshSocket = fals
     return forceFreshSocket ? getFreshRetryDispatcher(insecure) : getDirectDispatcher(insecure);
   }
 
-  const key = `${normalized}::${insecure ? "insecure" : "secure"}`;
+  const { keepAliveTimeout, keepAliveMaxTimeout } = forceFreshSocket
+    ? { keepAliveTimeout: FRESH_RETRY_KEEPALIVE_TIMEOUT_MS, keepAliveMaxTimeout: FRESH_RETRY_KEEPALIVE_TIMEOUT_MS }
+    : resolveKeepAliveTimeouts();
+  const key = `${normalized}::${insecure ? "insecure" : "secure"}::${keepAliveTimeout}::${keepAliveMaxTimeout}`;
   if (!proxyDispatchers.has(key)) {
     // Evict oldest entry if max size reached
     if (proxyDispatchers.size >= MEMORY_CONFIG.proxyDispatchersMaxSize) {
@@ -366,6 +369,8 @@ async function getDispatcher(proxyUrl, insecure = false, forceFreshSocket = fals
       uri: normalized,
       connect: EYEBALLS_CONNECT,
       requestTls: { ecdhCurve: TLS_ECDH_CURVE, ...(insecure ? { rejectUnauthorized: false } : {}) },
+      keepAliveTimeout,
+      keepAliveMaxTimeout,
     });
     proxyDispatchers.set(key, dispatcher);
   }
@@ -399,8 +404,7 @@ async function fetchWithTlsFallback(url, options, proxyUrl, forceFreshSocket = f
     // Stale keep-alive recovery: a pooled socket died before returning headers. Replay
     // once on the fresh-socket dispatcher instead of waiting out the connect timeout.
     if (
-      !proxyUrl
-      && !forceFreshSocket
+      !forceFreshSocket
       && !options.directFetch
       && options.replaySafe !== false
       && !options.signal?.aborted
