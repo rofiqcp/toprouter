@@ -21,6 +21,9 @@ export default function CompatibleModelsSection({
   onCopy,
   onDeleteAlias,
   onAddCustomModel,
+  onSaveTokenLimits,
+  getStoredTokenLimits,
+  getCaps,
   onImportModels,
   onDeleteCustomModel,
   onDeleteAllModels,
@@ -362,6 +365,9 @@ export default function CompatibleModelsSection({
               testResult={modelTestResults[id]}
               isTesting={testingModelId === id}
               isCustom
+              caps={getCaps?.(`${providerStorageAlias}/${id}`)}
+              tokenLimits={getStoredTokenLimits?.(id)}
+              onSaveTokenLimits={onSaveTokenLimits ? limits => onSaveTokenLimits(id, limits) : undefined}
             />
           ))}
         </div>
@@ -379,6 +385,9 @@ CompatibleModelsSection.propTypes = {
   onCopy: PropTypes.func.isRequired,
   onDeleteAlias: PropTypes.func.isRequired,
   onAddCustomModel: PropTypes.func.isRequired,
+  onSaveTokenLimits: PropTypes.func,
+  getStoredTokenLimits: PropTypes.func,
+  getCaps: PropTypes.func,
   onImportModels: PropTypes.func.isRequired,
   onDeleteCustomModel: PropTypes.func.isRequired,
   onDeleteAllModels: PropTypes.func.isRequired,

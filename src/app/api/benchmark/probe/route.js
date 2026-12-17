@@ -3,6 +3,7 @@ import {modelAdminAuth,modelMutationAllowed,privateHeaders} from "@/lib/models/m
 import {getInternalHeaders} from "@/app/api/models/test/ping";
 import {getPricingForModel} from "@/lib/db/repos/pricingRepo";
 import {probeBenchmark} from "@/lib/models/benchmarkProbe";
+import {SUITE_TASKS} from "@/lib/models/benchmarkSuite";
 import {BENCH_PROFILES} from "@/lib/models/benchmarkMetrics";
 export const dynamic="force-dynamic";
 export async function POST(request){
@@ -25,8 +26,8 @@ export async function POST(request){
   const maxOutputTokens=Math.min(256,Math.max(16,Number(body.maxOutputTokens)||128));
   const [provider,...rest]=model.split("/");
   const price=await getPricingForModel(provider,rest.join("/")).catch(()=>null);
-  const caseId=profile==="quality"?Number(body.caseId):0;
-  if(!Number.isInteger(caseId)||caseId<0||caseId>=5)return NextResponse.json({error:"Invalid objective test case"},{status:400,headers:privateHeaders});
+  const caseId=["quality","suite"].includes(profile)?Number(body.caseId):0;
+  if(!Number.isInteger(caseId)||caseId<0||caseId>=(profile==="suite"?SUITE_TASKS.length:5))return NextResponse.json({error:"Invalid objective test case"},{status:400,headers:privateHeaders});
   const result=await probeBenchmark({model,profile,maxOutputTokens,caseId,protocol,
    headers:await getInternalHeaders(),baseUrl:"http://127.0.0.1:20128",price});
   return NextResponse.json(result,{headers:privateHeaders});

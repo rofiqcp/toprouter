@@ -1,12 +1,15 @@
 import { PROVIDER_MODELS, PROVIDER_ID_TO_ALIAS, getModelKind } from "@/shared/constants/models";
 import {
+  ALIAS_TO_ID,
   AI_PROVIDERS,
+  FREE_PROVIDERS,
   getProviderAlias,
   isAnthropicCompatibleProvider,
   isOpenAICompatibleProvider,
 } from "@/shared/constants/providers";
 import { getProviderConnections, getCombos, getCustomModels, getModelAliases } from "@/lib/localDb";
 import { getDisabledModels } from "@/lib/disabledModelsDb";
+import { getKeyAccessContext, filterModelsListForKey } from "@/sse/services/keyAccess.js";
 import { resolveKiroModels } from "open-sse/services/kiroModels.js";
 import { resolveKimchiModels } from "open-sse/services/kimchiModels.js";
 import { resolveQoderModels, routableQoderModels } from "open-sse/services/qoderModels.js";
@@ -15,9 +18,43 @@ import { resolveClinepassModels, resolveClineModels } from "open-sse/services/cl
 import { resolveGrokCliModels } from "open-sse/services/grokCliModels.js";
 import { resolveCursorModels } from "open-sse/services/cursorModels.js";
 import { resolveZedModels } from "open-sse/shared/zedAuth.js";
+import { resolveCommandCodeModels } from "open-sse/services/commandcodeModels.js";
 import { updateProviderCredentials } from "@/sse/services/tokenRefresh";
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
-import { capabilitiesFromServiceKind, getCapabilitiesForModel } from "open-sse/providers/capabilities.js";
+import { capabilitiesFromServiceKind, getCapabilitiesForModel, aggregateComboCapabilities } from "open-sse/providers/capabilities.js";
+import { applyModelTokenLimits, comboTokenLimits, publishTokenLimits, reportedTokenLimits } from "open-sse/providers/tokenLimits.js";
+import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
+import { getOpenCodeFreeCatalog } from "open-sse/services/opencodeFreeCatalog.js";
+
+// Qoder shares one live resolver across intl (qoder) and CN (qoder-cn); the
+// credentials carry the provider id so qoderModels picks the right region's
+// catalog endpoint.
+async function resolveQoderLiveModels(conn, provider) {
+  const result = await resolveQoderModels({
+    provider,
+    accessToken: conn.accessToken,
+    // PAT (pt-...) connections keep the token in apiKey; without it the live
+    // catalog silently fails and /v1/models falls back to the static list.
+    apiKey: conn.apiKey,
+    refreshToken: conn.refreshToken,
+    email: conn.email,
+    displayName: conn.displayName,
+    providerSpecificData: conn.providerSpecificData || {}
+  });
+  // Visible + hidden (enable:false) catalog keys — chat routes all of them.
+  const models = routableQoderModels(result);
+  if (!models.length) return null;
+  return { models: models.map((m) => ({ id: m.id, name: m.name })) };
+}
+
+// Combo seats use UI aliases; the model registry also has transport aliases.
+// Capability overrides and catalog limits are keyed by provider id.
+const ALIAS_TO_PROVIDER_ID = {
+  ...Object.fromEntries(
+    Object.entries(PROVIDER_ID_TO_ALIAS).map(([id, alias]) => [alias, id])
+  ),
+  ...ALIAS_TO_ID,
+};
 
 // Per-provider live model resolvers. Each receives a connection record and
 // returns { models: [{ id, name? }, ...] } | null on failure.
@@ -31,22 +68,8 @@ const LIVE_MODEL_RESOLVERS = {
     }, { log: console });
     return result?.models?.length ? { models: result.models } : null;
   },
-  qoder: async (conn) => {
-    const result = await resolveQoderModels({
-      accessToken: conn.accessToken,
-      // PAT (pt-...) connections keep the token in apiKey; without it the live
-      // catalog silently fails and /v1/models falls back to the static list.
-      apiKey: conn.apiKey,
-      refreshToken: conn.refreshToken,
-      email: conn.email,
-      displayName: conn.displayName,
-      providerSpecificData: conn.providerSpecificData || {}
-    });
-    // Visible + hidden (enable:false) catalog keys — chat routes all of them.
-    const models = routableQoderModels(result);
-    if (!models.length) return null;
-    return { models: models.map((m) => ({ id: m.id, name: m.name })) };
-  },
+  qoder: async (conn) => resolveQoderLiveModels(conn, "qoder"),
+  "qoder-cn": async (conn) => resolveQoderLiveModels(conn, "qoder-cn"),
   kimchi: async (conn) => {
     const result = await resolveKimchiModels({
       accessToken: conn.accessToken,
@@ -132,6 +155,13 @@ const LIVE_MODEL_RESOLVERS = {
         })),
     };
   },
+  // CommandCode's catalog is public and account-independent, so no per-connection
+  // credentials are needed — the connection only has to exist and be active.
+  commandcode: async () => {
+    const result = await resolveCommandCodeModels();
+    if (!result?.models?.length) return null;
+    return { models: result.models.map(({ id, name }) => ({ id, name })) };
+  },
 };
 
 const parseOpenAIStyleModels = (data) => {
@@ -154,6 +184,7 @@ const MODEL_TYPE_TO_KIND = {
   embedding: "embedding",
   stt: "stt",
   imageToText: "imageToText",
+  systemone: "systemone",
   video: "video",
 };
 
@@ -171,6 +202,44 @@ function inferKindFromUnknownModelId(modelId) {
   if (/tts|speech|audio|voice/.test(lower)) return "tts";
   if (/image|imagen|dall-?e|flux|sdxl|sd-|stable-diffusion/.test(lower)) return "image";
   return LLM_KIND;
+}
+
+const DYNAMIC_MODELS_CACHE_TTL_MS = 60_000;
+const DYNAMIC_MODELS_TIMEOUT_MS = 4_000;
+const dynamicModelsCache = new Map();
+const dynamicModelsInFlight = new Map();
+
+function withTimeout(promise, ms) {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`timeout after ${ms}ms`)), ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+async function cachedDynamicFetch(cacheKey, loader) {
+  const bypassCache = Boolean(process.env.VITEST || process.env.NODE_ENV === "test");
+  if (!bypassCache) {
+    const hit = dynamicModelsCache.get(cacheKey);
+    if (hit && Date.now() < hit.expiresAt) return hit.value;
+  }
+  if (bypassCache) return withTimeout(loader(), DYNAMIC_MODELS_TIMEOUT_MS);
+  const pending = dynamicModelsInFlight.get(cacheKey);
+  if (pending) return pending;
+
+  const task = withTimeout(Promise.resolve().then(loader), DYNAMIC_MODELS_TIMEOUT_MS)
+    .then((value) => {
+      if (dynamicModelsCache.size >= 200) {
+        dynamicModelsCache.delete(dynamicModelsCache.keys().next().value);
+      }
+      dynamicModelsCache.set(cacheKey, { value, expiresAt: Date.now() + DYNAMIC_MODELS_CACHE_TTL_MS });
+      return value;
+    })
+    .finally(() => dynamicModelsInFlight.delete(cacheKey));
+  dynamicModelsInFlight.set(cacheKey, task);
+  return task;
 }
 
 async function fetchCompatibleModelIds(connection) {
@@ -204,7 +273,7 @@ async function fetchCompatibleModelIds(connection) {
 
   try {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 5000);
+    const timeoutId = setTimeout(() => controller.abort(), DYNAMIC_MODELS_TIMEOUT_MS);
     const response = await fetch(url, {
       method: "GET",
       headers: { ...headers, [INTERNAL_MODELS_FETCH_HEADER]: "1" },
@@ -218,13 +287,10 @@ async function fetchCompatibleModelIds(connection) {
     const data = await response.json();
     const rawModels = parseOpenAIStyleModels(data);
 
-    return Array.from(
-      new Set(
-        rawModels
-          .map((model) => model?.id || model?.name || model?.model)
-          .filter((modelId) => typeof modelId === "string" && modelId.trim() !== "")
-      )
-    );
+    return [...new Map(rawModels.map(model => {
+      const id = model?.id || model?.name || model?.model;
+      return [id, { id, capabilities: reportedTokenLimits(model) }];
+    }).filter(([id]) => typeof id === "string" && id.trim())).values()];
   } catch {
     return [];
   }
@@ -247,6 +313,11 @@ function comboMatchesKinds(combo, kindFilter) {
   return kindFilter.includes(kind);
 }
 
+// Nested combo names are valid seats — the model selector exposes them and
+// chat routing resolves them recursively — but a no-slash seat is otherwise
+// treated as a literal model and publishes the 200k floor. Expand nested
+// names (cycle-guarded) so the published window is the true min across the
+// whole chain.
 /**
  * Build OpenAI-format models list filtered by service kinds.
  * @param {string[]} kindFilter - List of service kinds to include (e.g. ["llm"], ["webSearch","webFetch"]).
@@ -300,37 +371,47 @@ export async function buildModelsList(kindFilter, options = {}) {
     }
   }
 
-  const models = [];
-
-  // Combos first (filtered by kind). Web combos expose `kind` so AI knows search vs fetch.
-  for (const combo of combos) {
-    if (!comboMatchesKinds(combo, kindFilter)) continue;
-    const entry = {
-      id: combo.name,
-      object: "model",
-      owned_by: "combo",
-    };
-    if (combo.kind === "webSearch" || combo.kind === "webFetch") {
-      entry.kind = combo.kind;
+  // Include no-auth free providers (e.g. opencode) so their models are exposed in /v1/models
+  for (const [id, provider] of Object.entries(FREE_PROVIDERS || {})) {
+    if (provider?.noAuth && !activeConnectionByProvider.has(id)) {
+      activeConnectionByProvider.set(id, {
+        id: "noauth",
+        provider: id,
+        isActive: true,
+      });
     }
-    models.push(entry);
   }
+
+  const models = [];
+  const providerIds = { ...ALIAS_TO_PROVIDER_ID };
+  for (const [providerId, conn] of activeConnectionByProvider) {
+    const prefix = conn?.providerSpecificData?.prefix;
+    if (prefix && !Object.hasOwn(providerIds, prefix)) providerIds[prefix] = providerId;
+  }
+  const customByKey = new Map(customModels.filter(m => m?.id && ["llm", "imageToText"].includes(getModelKind(m) || LLM_KIND))
+    .map(m => [`${providerIds[m.providerAlias] || m.providerAlias}/${m.id}`, m]));
+  const customFor = (provider, model) => customByKey.get(`${providerIds[provider] || provider}/${model}`);
+  const combosByName = new Map(
+    combos.filter((c) => typeof c?.name === "string").map((c) => [c.name, c]),
+  );
+
+  // Lookup map so aggregateComboCapabilities can recursively resolve nested combos
+  const comboByName = Object.fromEntries(combos.map((c) => [c.name, c.models]));
 
   if (connections.length === 0) {
     // DB unavailable -> return static models, filtered by per-model kind
-    const aliasToProviderId = Object.fromEntries(
-      Object.entries(PROVIDER_ID_TO_ALIAS).map(([id, alias]) => [alias, id])
-    );
     for (const [alias, providerModels] of Object.entries(PROVIDER_MODELS)) {
-      const providerId = aliasToProviderId[alias] || alias;
+      const providerId = ALIAS_TO_PROVIDER_ID[alias] || alias;
+      if (providerId === "opencode") continue;
       if (!providerMatchesKinds(providerId, kindFilter)) continue;
       for (const model of providerModels) {
         if (!kindFilter.includes(modelKind(model))) continue;
-        if (isDisabled(alias, model.id)) continue;
+        if (isDisabled(alias, model.id) || isDisabled(providerId, model.id)) continue;
         models.push({
           id: `${alias}/${model.id}`,
           object: "model",
           owned_by: alias,
+          capabilities: applyModelTokenLimits(getCapabilitiesForModel(providerId, model.id), customFor(providerId, model.id)),
         });
       }
     }
@@ -340,7 +421,7 @@ export async function buildModelsList(kindFilter, options = {}) {
       // Custom models without active connection are LLM-only by current schema
       if (!kindFilter.includes(LLM_KIND)) continue;
       const providerAlias = customModel.providerAlias;
-      if (!providerAlias) continue;
+      if (!providerAlias || (providerIds[providerAlias] || providerAlias) === "opencode") continue;
 
       const modelId = String(customModel.id).trim();
       if (!modelId) continue;
@@ -349,10 +430,52 @@ export async function buildModelsList(kindFilter, options = {}) {
         id: `${providerAlias}/${modelId}`,
         object: "model",
         owned_by: providerAlias,
+        capabilities: applyModelTokenLimits(getCapabilitiesForModel(providerIds[providerAlias] || providerAlias, modelId), customModel),
       });
     }
   } else {
+    // Pre-fetch dynamic compatible & live provider catalogs concurrently so one
+    // slow/unreachable upstream never stalls /v1/models sequentially.
+    const prefetchedCompat = new Map();
+    const prefetchedLive = new Map();
+    const prefetchTasks = [];
     for (const [providerId, conn] of activeConnectionByProvider.entries()) {
+      if (providerId === "opencode") continue;
+      if (!providerMatchesKinds(providerId, kindFilter)) continue;
+      const staticAlias = PROVIDER_ID_TO_ALIAS[providerId] || providerId;
+      const providerModels = PROVIDER_MODELS[staticAlias] || [];
+      const enabledModels = conn?.providerSpecificData?.enabledModels;
+      const hasExplicitEnabledModels = Array.isArray(enabledModels) && enabledModels.length > 0;
+      const isCompatibleProvider =
+        isOpenAICompatibleProvider(providerId) || isAnthropicCompatibleProvider(providerId);
+
+      if (isCompatibleProvider && !hasExplicitEnabledModels && providerModels.length === 0 && !skipDynamicFetch) {
+        const key = `compat:${providerId}:${conn?.id || conn?.providerSpecificData?.baseUrl || ""}`;
+        prefetchTasks.push(
+          cachedDynamicFetch(key, () => fetchCompatibleModelIds(conn))
+            .then((ids) => { prefetchedCompat.set(providerId, ids); })
+            .catch(() => { prefetchedCompat.set(providerId, []); })
+        );
+      }
+
+      const liveResolver = LIVE_MODEL_RESOLVERS[providerId];
+      if (liveResolver && !hasExplicitEnabledModels) {
+        const key = `live:${providerId}:${conn?.id || ""}`;
+        prefetchTasks.push(
+          cachedDynamicFetch(key, () => liveResolver(conn))
+            .then((live) => { prefetchedLive.set(providerId, live); })
+            .catch((err) => {
+              console.log(`Live model fetch failed for ${providerId}: ${err?.message || err}`);
+            })
+        );
+      }
+    }
+    if (prefetchTasks.length > 0) {
+      await Promise.all(prefetchTasks);
+    }
+
+    for (const [providerId, conn] of activeConnectionByProvider.entries()) {
+      if (providerId === "opencode") continue;
       if (!providerMatchesKinds(providerId, kindFilter)) continue;
 
       const staticAlias = PROVIDER_ID_TO_ALIAS[providerId] || providerId;
@@ -386,7 +509,9 @@ export async function buildModelsList(kindFilter, options = {}) {
         : providerModels.map((model) => model.id);
 
       if (isCompatibleProvider && rawModelIds.length === 0 && !skipDynamicFetch) {
-        rawModelIds = await fetchCompatibleModelIds(conn);
+        const compatibleModels = prefetchedCompat.get(providerId) || [];
+        rawModelIds = compatibleModels.map(m => m.id);
+        liveCapabilitiesById = new Map(compatibleModels.map(m => [m.id, m.capabilities]));
       }
 
       // Config-driven live catalog override (e.g. Kiro returns dynamic
@@ -394,23 +519,19 @@ export async function buildModelsList(kindFilter, options = {}) {
       // whatever rawModelIds already holds.
       const liveResolver = LIVE_MODEL_RESOLVERS[providerId];
       if (liveResolver && !hasExplicitEnabledModels) {
-        try {
-          const live = await liveResolver(conn);
-          if (live?.models?.length) {
-            rawModelIds = live.models.map((m) => m.id);
-            liveModelKindById = new Map(
-              live.models
-                .filter((m) => m?.id)
-                .map((m) => [m.id, modelKind(m)])
-            );
-            liveCapabilitiesById = new Map(
-              live.models
-                .filter((m) => m?.id && m.capabilities)
-                .map((m) => [m.id, m.capabilities])
-            );
-          }
-        } catch (err) {
-          console.log(`Live model fetch failed for ${providerId}: ${err?.message || err}`);
+        const live = prefetchedLive.get(providerId);
+        if (live?.models?.length) {
+          rawModelIds = live.models.map((m) => m.id);
+          liveModelKindById = new Map(
+            live.models
+              .filter((m) => m?.id)
+              .map((m) => [m.id, modelKind(m)])
+          );
+          liveCapabilitiesById = new Map(
+            live.models
+              .filter((m) => m?.id && m.capabilities)
+              .map((m) => [m.id, m.capabilities])
+          );
         }
       }
 
@@ -472,7 +593,11 @@ export async function buildModelsList(kindFilter, options = {}) {
 
       const mergedModelIds = Array.from(new Set([...modelIds, ...customModelIds, ...aliasModelIds]));
 
+      // Give dashboard authorization and other requests a turn during large catalogs.
+      await new Promise(resolve => setImmediate(resolve));
+      let batch = 0;
       for (const modelId of mergedModelIds) {
+        if (++batch % 128 === 0) await new Promise(resolve => setImmediate(resolve));
         // Resolve kind: prefer custom/live metadata, then static, then ID heuristics.
         const customKind = customModelKindById.get(modelId);
         const liveKind = liveModelKindById.get(modelId);
@@ -480,7 +605,7 @@ export async function buildModelsList(kindFilter, options = {}) {
         // imageToText custom models stay in the LLM list (vision-capable chat models)
         const allowAsLlm = kind === "imageToText" && kindFilter.includes(LLM_KIND);
         if (!kindFilter.includes(kind) && !allowAsLlm) continue;
-        if (isDisabled(outputAlias, modelId) || isDisabled(staticAlias, modelId)) continue;
+        if (isDisabled(outputAlias, modelId) || isDisabled(staticAlias, modelId) || isDisabled(providerId, modelId)) continue;
 
         const model = {
           id: `${outputAlias}/${modelId}`,
@@ -491,9 +616,14 @@ export async function buildModelsList(kindFilter, options = {}) {
         // { id, name } — no per-model capability data. Fall back to the same
         // pattern-matched capabilities the dashboard uses (useModelCaps.js) so
         // dynamically-discovered LLM models still surface vision/reasoning/search/tools.
-        const caps = liveCapabilitiesById.get(modelId)
-          || capabilitiesFromServiceKind(customKind || liveKind)
-          || (kind === LLM_KIND ? getCapabilitiesForModel(providerId, modelId) : null);
+        const liveCaps = liveCapabilitiesById.get(modelId);
+        const serviceCaps = capabilitiesFromServiceKind(customKind || liveKind);
+        const baseCaps = kind === LLM_KIND || allowAsLlm
+          ? { ...getCapabilitiesForModel(providerId, modelId), ...serviceCaps, ...liveCaps }
+          : (liveCaps || serviceCaps);
+        const caps = baseCaps && (kind === LLM_KIND || allowAsLlm)
+          ? applyModelTokenLimits(baseCaps, customFor(providerId, modelId), liveCaps)
+          : baseCaps;
         if (caps) model.capabilities = caps;
         // Token limits under the snake_case names the OpenAI/OpenRouter
         // convention uses. `capabilities.contextWindow` is camelCase and nested,
@@ -503,18 +633,12 @@ export async function buildModelsList(kindFilter, options = {}) {
         // Emitted at top level because not every client recurses into nested
         // objects; the camelCase `capabilities` block stays for compatibility.
         if (kind === LLM_KIND || allowAsLlm) {
-          let contextWindow = caps?.contextWindow;
-          let maxOutput = caps?.maxOutput;
-          // Live-catalog and service-kind capabilities are usually partial
-          // (often just { tools: true }), so fill the gaps from the static
-          // table rather than emitting null and leaving clients to guess.
-          if (!Number.isFinite(contextWindow) || !Number.isFinite(maxOutput)) {
-            const fallback = getCapabilitiesForModel(providerId, modelId);
-            if (!Number.isFinite(contextWindow)) contextWindow = fallback.contextWindow;
-            if (!Number.isFinite(maxOutput)) maxOutput = fallback.maxOutput;
-          }
-          if (Number.isFinite(contextWindow)) model.context_length = contextWindow;
-          if (Number.isFinite(maxOutput)) model.max_completion_tokens = maxOutput;
+          publishTokenLimits(model, caps);
+          // Selectable reasoning levels (the set the dashboard picker shows) so clients
+          // can build their effort selector from the gateway instead of keeping a
+          // per-model table. Omitted when the model has no reasoning.
+          const thinkingLevels = getThinkingLevels(providerId, modelId);
+          if (Array.isArray(thinkingLevels) && thinkingLevels.length > 0) model.thinking_levels = thinkingLevels;
         }
         models.push(model);
       }
@@ -539,6 +663,73 @@ export async function buildModelsList(kindFilter, options = {}) {
       }
     }
   }
+
+  // Free inference runs only through the official signed-in CLI bridge. The
+  // public upstream and static registry can advertise models the bridge cannot use.
+  if (kindFilter.includes(LLM_KIND) && activeConnectionByProvider.has("opencode")) {
+    const conn = activeConnectionByProvider.get("opencode");
+    const staticAlias = PROVIDER_ID_TO_ALIAS.opencode || "oc";
+    const alias = (conn?.providerSpecificData?.prefix || getProviderAlias("opencode") || staticAlias).trim();
+    const enabled = conn?.providerSpecificData?.enabledModels;
+    try {
+      const catalog = await withTimeout(getOpenCodeFreeCatalog(), DYNAMIC_MODELS_TIMEOUT_MS);
+      if (catalog && !catalog.stale) {
+        for (const { id } of catalog.models || []) {
+          if (Array.isArray(enabled) && enabled.length && !enabled.includes(id) && !enabled.includes(alias + "/" + id) && !enabled.includes(staticAlias + "/" + id) && !enabled.includes("opencode/" + id)) continue;
+          if (isDisabled(alias, id) || isDisabled(staticAlias, id) || isDisabled("opencode", id)) continue;
+          const caps = applyModelTokenLimits({
+            ...getCapabilitiesForModel("opencode", id),
+            tools: false, vision: false, audioInput: false, videoInput: false,
+          }, customFor("opencode", id));
+          const entry = { id: alias + "/" + id, object: "model", owned_by: alias, capabilities: caps };
+          publishTokenLimits(entry, caps);
+          models.push(entry);
+        }
+      }
+    } catch {
+      // Do not claim that a retired or unverified model is available.
+    }
+  }
+
+  // Resolve limits from the actual published provider entries (including live data),
+  // then fall back to the same catalog/custom settings for unlisted seats.
+  const modelCapsByKey = new Map();
+  for (const entry of models) {
+    if (!entry.id.includes("/") || !entry.capabilities) continue;
+    const slash = entry.id.indexOf("/");
+    const prefix = entry.id.slice(0, slash), id = entry.id.slice(slash + 1);
+    const provider = providerIds[prefix] || prefix;
+    const caps = entry.capabilities;
+    if (Number.isFinite(caps.contextWindow)) {
+      publishTokenLimits(entry, caps);
+      modelCapsByKey.set(`${provider}/${id}`, caps);
+    }
+  }
+  const resolveSeat = seat => {
+    if (typeof seat !== "string") return null;
+    const slash = seat.indexOf("/");
+    if (slash <= 0) return getCapabilitiesForModel(null, seat);
+    const alias = seat.slice(0, slash);
+    const provider = providerIds[alias] || alias;
+    const model = seat.slice(slash + 1).replace(/\([^()]+\)\s*$/, "").trim();
+    return modelCapsByKey.get(`${provider}/${model}`) ||
+      applyModelTokenLimits(getCapabilitiesForModel(provider, model), customFor(provider, model));
+  };
+  const comboEntries = [];
+  for (const combo of combos) {
+    if (!comboMatchesKinds(combo, kindFilter)) continue;
+    const entry = { id: combo.name, object: "model", owned_by: "combo" };
+    if (combo.kind && combo.kind !== LLM_KIND) {
+      entry.kind = combo.kind;
+      entry.capabilities = capabilitiesFromServiceKind(combo.kind);
+    } else {
+      const caps = aggregateComboCapabilities(combo.models, comboByName, resolveSeat);
+      if (caps) entry.capabilities = caps;
+      publishTokenLimits(entry, comboTokenLimits(combo, combosByName, resolveSeat, modelAliases));
+    }
+    comboEntries.push(entry);
+  }
+  models.unshift(...comboEntries);
 
   const dedupedModels = [];
   const seenModelIds = new Set();
@@ -572,7 +763,10 @@ export async function GET(request) {
   try {
     // Detect cross-instance recursive /models fetch (another 9router fetching our /models)
     const skipDynamicFetch = request?.headers?.get(INTERNAL_MODELS_FETCH_HEADER) === "1";
-    const data = await buildModelsList([LLM_KIND], { skipDynamicFetch });
+    const data = await filterModelsListForKey(
+      await getKeyAccessContext(request),
+      await buildModelsList([LLM_KIND], { skipDynamicFetch })
+    );
     return Response.json({ object: "list", data }, {
       headers: { "Access-Control-Allow-Origin": "*" },
     });

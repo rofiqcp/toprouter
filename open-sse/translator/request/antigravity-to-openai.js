@@ -40,11 +40,15 @@ export function antigravityToOpenAIRequest(model, body, stream) {
     }
   }
 
-  // System instruction
-  if (req.systemInstruction) {
-    const systemText = extractText(req.systemInstruction);
-    if (systemText) {
-      result.messages.push({ role: ROLE.SYSTEM, content: systemText });
+  // Preserve each native Antigravity system instruction in its original order.
+  // Concatenating parts without separators changes instructions across boundaries.
+  if (typeof req.systemInstruction === "string" && req.systemInstruction) {
+    result.messages.push({ role: ROLE.SYSTEM, content: req.systemInstruction });
+  } else if (Array.isArray(req.systemInstruction?.parts)) {
+    for (const part of req.systemInstruction.parts) {
+      if (typeof part?.text === "string" && part.text) {
+        result.messages.push({ role: ROLE.SYSTEM, content: part.text });
+      }
     }
   }
 

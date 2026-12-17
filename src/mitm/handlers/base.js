@@ -4,7 +4,36 @@ const DEFAULT_LOCAL_ROUTER = "http://localhost:20128";
 const ROUTER_BASE = String(process.env.MITM_ROUTER_BASE || DEFAULT_LOCAL_ROUTER)
   .trim()
   .replace(/\/+$/, "") || DEFAULT_LOCAL_ROUTER;
-const API_KEY = process.env.ROUTER_API_KEY;
+// New API keys are stored as one-way hashes in TopRouter; a standalone
+// MITM process can reuse an existing legacy key without copying secrets into
+// PM2 dumps or committing them to source. An explicitly configured key wins.
+let cachedRouterKey = "";
+let cachedRouterKeyUntil = 0;
+
+async function getRouterApiKey() {
+  const configured = process.env.ROUTER_API_KEY;
+  if (configured && configured !== "sk_toprouter") return configured;
+  if (cachedRouterKey && Date.now() < cachedRouterKeyUntil) return cachedRouterKey;
+
+  const databaseUrl = process.env.DATABASE_URL;
+  if (!databaseUrl) return "";
+  const { Client } = require("pg");
+  const client = new Client({ connectionString: databaseUrl, connectionTimeoutMillis: 5000 });
+  try {
+    await client.connect();
+    const result = await client.query(
+      "SELECT key FROM apikeys WHERE isactive=1 AND key NOT LIKE 'hash:%' ORDER BY createdat ASC LIMIT 1"
+    );
+    const storedKey = result.rows[0]?.key || "";
+    if (storedKey) {
+      cachedRouterKey = storedKey;
+      cachedRouterKeyUntil = Date.now() + 300000;
+    }
+    return storedKey;
+  } finally {
+    await client.end().catch(() => {});
+  }
+}
 
 // Headers that must not be forwarded to TopRouter
 const STRIP_HEADERS = new Set([
@@ -17,6 +46,8 @@ const STRIP_HEADERS = new Set([
  * Optionally forwards client headers (stripped of hop-by-hop / overridden keys).
  */
 async function fetchRouter(openaiBody, path = "/v1/chat/completions", clientHeaders = {}) {
+  const apiKey = await getRouterApiKey();
+  if (!apiKey) throw new Error("No active readable TopRouter API key for MITM");
   const forwarded = {};
   for (const [k, v] of Object.entries(clientHeaders)) {
     if (!STRIP_HEADERS.has(k.toLowerCase())) forwarded[k] = v;
@@ -27,7 +58,7 @@ async function fetchRouter(openaiBody, path = "/v1/chat/completions", clientHead
     headers: {
       ...forwarded,
       "Content-Type": "application/json",
-      ...(API_KEY && { "Authorization": `Bearer ${API_KEY}` })
+      "Authorization": `Bearer ${apiKey}`
     },
     body: JSON.stringify(openaiBody)
   });

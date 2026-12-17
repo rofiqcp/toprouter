@@ -1,5 +1,9 @@
 import crypto from "crypto";
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import {nativeStatusBase} from "../services/opencodeNativeStatus.js";
+import {isOpenCodeFreeModelId,getOpenCodeFreeCatalog} from "../services/opencodeFreeCatalog.js";
 import { BaseExecutor } from "./base.js";
 import { PROVIDERS } from "../config/providers.js";
 import { MEMORY_CONFIG } from "../config/runtimeConfig.js";
@@ -94,7 +98,14 @@ function hasValidOpencodeVersion(ua) {
   const minor = parseInt(m[2], 10);
   return major > 1 || (major === 1 && minor >= 17);
 }
-// Models served by /zen/v1/responses; every other model stays on /chat/completions.
+// Chat Completions lane: the free backend validates reasoning_effort against the
+// plain OpenAI enum and answers 400 "Invalid option" for "auto" (adaptive thinking).
+// Omitting the field lets upstream pick its own default.
+function dropAdaptiveReasoningEffort(body) {
+  if (body?.reasoning_effort === "auto") delete body.reasoning_effort;
+}
+
+// Models served by /inference/v1/responses; every other model stays on /chat/completions.
 const RESPONSES_MODELS = new Set([
   "muse-spark-1.2-contributor-free",
   "muse-spark-1.3-contributor-free",
@@ -509,32 +520,79 @@ export class OpenCodeExecutor extends BaseExecutor {
         cloakOpencodeTools(body, true);
       }
     } else if (body && typeof body === "object") {
+      dropAdaptiveReasoningEffort(body);
       cloakOpencodeTools(body, false);
     }
     return injectReasoningContent({ provider: this.provider, model, body });
   }
 
   async execute(args) {
-    return super.execute({ ...args, credentials: this.prepareRequestCredentials(args) });
+    const fail = (status,message) => ({
+      response:Response.json({error:{message,type:"opencode_native_error"}},{status}),
+      url:null,headers:{},transformedBody:null,responseFormat:"openai"
+    });
+    let base;
+    try { base = nativeStatusBase(); } catch { return fail(503,"Invalid local OpenCode bridge configuration"); }
+    if (!base) return fail(503,"Official OpenCode local bridge is not configured");
+    const model = baseModelId(args.model || args.body?.model).replace(/^(?:oc|opencode)\//,"");
+    if (!isOpenCodeFreeModelId(model)) return fail(400,"Model is unavailable on the official OpenCode free bridge");
+    args.signal?.throwIfAborted();
+    const proxy = args.proxyOptions;
+    if (proxy?.strictProxy && (proxy.proxyPoolId || proxy.connectionProxyEnabled || proxy.vercelRelayUrl || proxy.enabled || proxy.url || proxy.connectionProxyUrl))
+      return fail(422,"The local OpenCode bridge cannot enforce a per-connection strict proxy");
+    const body = { ...args.body, model, stream:args.stream !== false };
+    if (!Array.isArray(body.messages) || !body.messages.length) return fail(400,"Messages are required by the OpenCode bridge");
+    if (body.tools?.length && body.tool_choice !== "none") return fail(422,"OpenCode local bridge supports text chat only, not tool calls");
+    if (body.messages.some(m => m.tool_calls?.length || m.role === "tool" || (Array.isArray(m.content) && m.content.some(c => c?.type !== "text"))))
+      return fail(422,"OpenCode local bridge supports text chat only");
+    if (body.tool_choice === "none") { delete body.tools; delete body.tool_choice; }
+    try {
+      const catalog = await getOpenCodeFreeCatalog();
+      if (catalog.stale) return fail(503,"OpenCode model catalog is stale; refresh required");
+      if (!catalog.models.some(entry => entry.id === model))
+        return fail(410,"Model is absent from the current official OpenCode Free catalog");
+    } catch {
+      return fail(503,"Official OpenCode model catalog unavailable");
+    }
+    args.signal?.throwIfAborted();
+    let key;
+    try {
+      const file = process.env.OPENCODE_LOCAL_BRIDGE_SECRET_FILE || path.join(os.homedir(),".config/opencode/toprouter-native-bridge-secret.json");
+      key = JSON.parse(fs.readFileSync(file,"utf8")).bridgeToken;
+      if(typeof key !== "string" || !key || /[\r\n]/.test(key)) throw new Error();
+    } catch { return fail(503,"Local OpenCode bridge authentication is unavailable"); }
+    const url = base + "/zen/v1/chat/completions";
+    const headers = {"Content-Type":"application/json",Accept:body.stream ? "text/event-stream" : "application/json"};
+    // This is an authenticated local service, not an upstream URL. Do not
+    // relay its bearer token through environment proxies or follow redirects.
+    const {fetch:localFetch} = await import("undici");
+    const deadline = AbortSignal.timeout(120000);
+    try {
+      const response = await localFetch(url,{
+        method:"POST",headers:{...headers,Authorization:"Bearer "+key},
+        body:JSON.stringify(body),signal:args.signal ? AbortSignal.any([args.signal,deadline]) : deadline,
+        redirect:"error"
+      });
+      return {response,url,headers,transformedBody:body,responseFormat:"openai"};
+    } catch {
+      args.signal?.throwIfAborted();
+      if (deadline.aborted) return fail(504,"Official OpenCode local bridge timed out");
+      return fail(503,"Official OpenCode local bridge is unavailable");
+    }
   }
 
   buildUrl(model) {
-    const base = process.env.OPENCODE_LOCAL_BRIDGE_URL || this.config.baseUrl;
-    if (isResponsesModel(model)) return `${base}/zen/v1/responses`;
-    if (isMessagesModel(model)) return `${base}/zen/v1/messages`;
-    return `${base}/zen/v1/chat/completions`;
+    if (process.env.OPENCODE_LOCAL_BRIDGE_URL) return nativeStatusBase()+"/zen/v1/chat/completions";
+    // Retained for legacy format introspection; execution requires the local bridge.
+    const base = this.config.baseUrl;
+    if (isResponsesModel(model)) return `${base}/inference/v1/responses`;
+    if (isMessagesModel(model)) return `${base}/inference/v1/messages`;
+    return `${base}/inference/v1/chat/completions`;
   }
 
   buildHeaders(credentials, stream = true, url = "") {
     if (process.env.OPENCODE_LOCAL_BRIDGE_URL) {
-      // Server-side only: secret never appears in the dashboard or model catalog.
-      const secretFile = "/home/sirobo/.config/opencode/toprouter-native-bridge-secret.json";
-      const key = JSON.parse(fs.readFileSync(secretFile, "utf8")).bridgeToken;
-      return {
-        "Content-Type": "application/json",
-        Authorization: "Bearer " + key,
-        Accept: stream ? "text/event-stream" : "*/*",
-      };
+      return {"Content-Type":"application/json",Accept:stream ? "text/event-stream" : "application/json"};
     }
     const raw = credentials?.rawHeaders || {};
     const lower = {};

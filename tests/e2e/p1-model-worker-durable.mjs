@@ -6,8 +6,7 @@ import {modelDb,modelCatalog} from "../../src/lib/models/modelControl.js";
 import {createJob,getJob,jobAction} from "../../src/lib/models/modelJobs.js";
 import {createProviderConnection} from "../../src/lib/db/repos/connectionsRepo.js";
 
-if(process.env.POSTGRES_ENABLED!=="false" || !process.env.DATA_DIR?.includes("p1-worker-fixture-"))
- throw Error("Fixture must use isolated SQLite database");
+if(!process.env.DATABASE_URL || !new URL(process.env.DATABASE_URL).pathname.endsWith("_test") || !/search_path=tr_test_/.test(new URL(process.env.DATABASE_URL).searchParams.get("options")||"")) throw Error("Isolated PostgreSQL test schema required");
 const log=[];
 let active=0,maxActive=0;
 const server=http.createServer(async(req,res)=>{

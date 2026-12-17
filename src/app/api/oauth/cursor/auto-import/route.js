@@ -6,6 +6,7 @@ import { execFile } from "child_process";
 import { promisify } from "util";
 
 const execFileAsync = promisify(execFile);
+const json = (body, status = 200) => NextResponse.json(body, { status, headers: { "Cache-Control": "private, no-store" } });
 
 const ACCESS_TOKEN_KEYS = ["cursorAuth/accessToken", "cursorAuth/token"];
 const MACHINE_ID_KEYS = [
@@ -62,55 +63,35 @@ function getCandidatePaths(platform) {
   ];
 }
 
-const normalize = (value) => {
-  if (typeof value !== "string") return value;
+const normalize = (raw) => {
+  if (typeof raw !== "string") return null;
+  const value = raw.trim();
+  if (!value) return null;
   try {
     const parsed = JSON.parse(value);
-    return typeof parsed === "string" ? parsed : value;
+    return typeof parsed === "string" ? parsed.trim() || null : null;
   } catch {
     return value;
   }
 };
 
-/**
- * Extract tokens via better-sqlite3 (bundled dependency).
- * This is the preferred strategy — no external CLI required.
- */
-function extractTokensViaBetterSqlite(dbPath) {
-  // Dynamic require so the route stays importable even if native bindings fail
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const Database = require("better-sqlite3");
+/** Read only the existing known keys and always close the native database. */
+async function extractTokensViaBetterSqlite(dbPath) {
+  const { default: Database } = await import("better-sqlite3");
   const db = new Database(dbPath, { readonly: true, fileMustExist: true });
-
-  const query = (key) => {
-    const row = db.prepare("SELECT value FROM itemTable WHERE key=? LIMIT 1").get(key);
-    return row?.value || null;
-  };
-
-  const normalize = (value) => {
-    if (typeof value !== "string") return value;
-    try {
-      const parsed = JSON.parse(value);
-      return typeof parsed === "string" ? parsed : value;
-    } catch {
-      return value;
-    }
-  };
-
-  let accessToken = null;
-  for (const key of ACCESS_TOKEN_KEYS) {
-    const raw = query(key);
-    if (raw) { accessToken = normalize(raw); break; }
+  try {
+    const query = db.prepare("SELECT value FROM itemTable WHERE key=? LIMIT 1");
+    const first = keys => {
+      for (const key of keys) {
+        const value = normalize(query.get(key)?.value);
+        if (value) return value;
+      }
+      return null;
+    };
+    return { accessToken: first(ACCESS_TOKEN_KEYS), machineId: first(MACHINE_ID_KEYS) };
+  } finally {
+    db.close();
   }
-
-  let machineId = null;
-  for (const key of MACHINE_ID_KEYS) {
-    const raw = query(key);
-    if (raw) { machineId = normalize(raw); break; }
-  }
-
-  db.close();
-  return { accessToken, machineId };
 }
 
 /**
@@ -118,18 +99,8 @@ function extractTokensViaBetterSqlite(dbPath) {
  * Fallback when better-sqlite3 native bindings are unavailable.
  */
 async function extractTokensViaCLI(dbPath) {
-  const normalize = (raw) => {
-    const value = raw.trim();
-    try {
-      const parsed = JSON.parse(value);
-      return typeof parsed === "string" ? parsed : value;
-    } catch {
-      return value;
-    }
-  };
-
   const query = async (sql) => {
-    const { stdout } = await execFileAsync("sqlite3", [dbPath, sql], {
+    const { stdout } = await execFileAsync("sqlite3", ["-readonly", dbPath, sql], {
       timeout: 10000,
     });
     return stdout.trim();
@@ -177,6 +148,7 @@ async function extractTokensViaCLI(dbPath) {
 export async function GET() {
   try {
     const platform = process.platform;
+    if (!["darwin", "win32", "linux"].includes(platform)) return json({found:false,error:"Unsupported platform"},400);
     const candidates = getCandidatePaths(platform);
 
     let dbPath = null;
@@ -191,10 +163,7 @@ export async function GET() {
     }
 
     if (!dbPath) {
-      return NextResponse.json({
-        found: false,
-        error: `Cursor database not found. Checked locations:\n${candidates.join("\n")}\n\nMake sure Cursor IDE is installed and opened at least once.`,
-      });
+      return json({ found:false, error:"Cursor database not found on the TopRouter host. Open Cursor locally or enter your credentials manually." });
     }
 
     // On Linux, verify Cursor is actually installed (not just leftover config)
@@ -211,7 +180,7 @@ export async function GET() {
         } catch { /* not found */ }
       }
       if (!cursorInstalled) {
-        return NextResponse.json({
+        return json({
           found: false,
           error: "Cursor config files found but Cursor IDE does not appear to be installed. Skipping auto-import.",
         });
@@ -220,9 +189,9 @@ export async function GET() {
 
     // Strategy 1: better-sqlite3 (bundled — no external tools required)
     try {
-      const tokens = extractTokensViaBetterSqlite(dbPath);
+      const tokens = await extractTokensViaBetterSqlite(dbPath);
       if (tokens.accessToken && tokens.machineId) {
-        return NextResponse.json({
+        return json({
           found: true,
           accessToken: tokens.accessToken,
           machineId: tokens.machineId,
@@ -236,7 +205,7 @@ export async function GET() {
     try {
       const tokens = await extractTokensViaCLI(dbPath);
       if (tokens.accessToken && tokens.machineId) {
-        return NextResponse.json({
+        return json({
           found: true,
           accessToken: tokens.accessToken,
           machineId: tokens.machineId,
@@ -247,12 +216,9 @@ export async function GET() {
     }
 
     // Strategy 3: ask user to paste manually
-    return NextResponse.json({ found: false, windowsManual: true, dbPath });
+    return json({ found: false, windowsManual: true });
   } catch (error) {
-    console.log("Cursor auto-import error:", error);
-    return NextResponse.json(
-      { found: false, error: error.message },
-      { status: 500 },
-    );
+    console.warn("Cursor local auto-import failed");
+    return json({ found:false,error:"Local Cursor import failed. Enter your credentials manually." },500);
   }
 }

@@ -1,5 +1,7 @@
+import { getAdmissionSummary } from "@/lib/db/repos/admissionRepo.js";
 import { NextResponse } from "next/server";
 import { deleteApiKey, getApiKeyById, updateApiKey, rotateApiKey } from "@/lib/localDb";
+import { validateKeyAccessInput } from "@/shared/utils/keyAccess.js";
 
 // GET /api/keys/[id] - Get single key
 export async function GET(request, { params }) {
@@ -9,7 +11,8 @@ export async function GET(request, { params }) {
     if (!key) {
       return NextResponse.json({ error: "Key not found" }, { status: 404 });
     }
-    return NextResponse.json({ key });
+    const usage = new URL(request.url).searchParams.get("includeUsage") === "1" ? await getAdmissionSummary("key:"+id) : undefined;
+    return NextResponse.json({ key, usage }, {headers:{"Cache-Control":"no-store"}});
   } catch (error) {
     console.log("Error fetching key:", error);
     return NextResponse.json({ error: "Failed to fetch key" }, { status: 500 });
@@ -21,7 +24,7 @@ export async function PUT(request, { params }) {
   try {
     const { id } = await params;
     const body = await request.json();
-    const { isActive } = body;
+    const { isActive, policy, name, access } = body;
 
     const existing = await getApiKeyById(id);
     if (!existing) {
@@ -30,11 +33,19 @@ export async function PUT(request, { params }) {
 
     const updateData = {};
     if (isActive !== undefined) updateData.isActive = isActive;
+    if (policy !== undefined) updateData.policy = policy;
+    if (name !== undefined) updateData.name = name;
+    if (access !== undefined) {
+      const checked = validateKeyAccessInput(access);
+      if (!checked.ok) return NextResponse.json({ error: checked.error }, { status: 400 });
+      updateData.access = checked.value;
+    }
 
     const updated = await updateApiKey(id, updateData);
 
     return NextResponse.json({ key: updated });
   } catch (error) {
+    if (error instanceof TypeError) return NextResponse.json({ error: error.message }, { status: 400 });
     console.log("Error updating key:", error);
     return NextResponse.json({ error: "Failed to update key" }, { status: 500 });
   }

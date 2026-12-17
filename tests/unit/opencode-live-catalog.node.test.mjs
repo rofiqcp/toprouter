@@ -1,55 +1,58 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { getOpenCodeFreeCatalog, normalizeOpenCodeFreeCatalog, resetOpenCodeCatalogForTests } from "../../open-sse/services/opencodeFreeCatalog.js";
-import { openCodeProbeCooldown, recordOpenCodeProbeResult, classifyOpenCodeProbeResult, resetOpenCodeProbeGuardForTests } from "../../open-sse/services/opencodeProbeGuard.js";
+import { getOpenCodeFreeCatalog, parseLocalOpenCodeFreeModels, resetOpenCodeCatalogForTests } from "../../open-sse/services/opencodeFreeCatalog.js";
+import { classifyOpenCodeProbeResult } from "../../open-sse/services/opencodeProbeGuard.js";
 
-const catalogPayload = { data: [
-  { id: "mimo-v2.6-flash-free" }, { id: "jev-1.13-free" },
-  { id: "mimo-v2.5-free" }, { id: "some-paid-model" },
-  { id: "mimo-v2.6-flash-free" }, { id: "incorrect space-free" }, { id: null },
-] };
-function response(data = catalogPayload, status = 200) {
-  return { ok: status === 200, status, json: async () => data };
-}
-test("live catalog filters paid/duplicates/invalid IDs and classifies System One", () => {
-  const m = normalizeOpenCodeFreeCatalog(catalogPayload);
-  assert.equal(m.length, 3);
-  assert.equal(m.find((x) => x.id === "jev-1.13-free")?.kind, "systemone");
-  assert.equal(m.find((x) => x.id === "mimo-v2.6-flash-free")?.catalogStatus, "LISTED");
+const cliOutput = [
+  "opencode/iceman-free", "opencode/inkling-2-small-free",
+  "opencode/longcat-2.5-free", "opencode/flint-40b-free",
+  "opencode/minimax-m3.1-flash-free", "opencode/deepseek-v4.1-flash-free",
+  "opencode/nemotron-3.5-super-vl-free", "opencode/beam-free",
+  "opencode/mimo-v2.6-flash-free", "opencode/glm-5.3-flash-free",
+  "opencode/nemotron-3.5-lightning-free", "opencode/big-pickle",
+].join("\n");
+test("local OpenCode CLI exposes twelve free models in the fixture", () => {
+  const models = parseLocalOpenCodeFreeModels(cliOutput + "\nopencode/claude-opus-5-5\nopencode/big-pickle");
+  assert.equal(models.length, 12);
+  assert.ok(models.every((model) => model.isFree && model.kind === "llm"));
+  assert.ok(models.some((model) => model.id === "big-pickle"));
+  assert.ok(!models.some((model) => model.id === "claude-opus-5-5"));
 });
-test("cached catalog avoids duplicate requests and is not automatically callable", async () => {
+test("local CLI catalog caches concurrent requests without faking inference", async () => {
   resetOpenCodeCatalogForTests();
-  let requests = 0;
-  const fetchImpl = async () => { requests++; return response(); };
-  const [a,b] = await Promise.all([getOpenCodeFreeCatalog({fetchImpl}),getOpenCodeFreeCatalog({fetchImpl})]);
-  assert.equal(requests,1);
-  assert.equal(a.stale,false);
+  let calls = 0;
+  const execImpl = async () => { calls++; return { stdout: cliOutput }; };
+  const [a,b] = await Promise.all([getOpenCodeFreeCatalog({execImpl}),getOpenCodeFreeCatalog({execImpl})]);
+  assert.equal(calls,1);
+  assert.equal(a.source, "opencode-local-cli");
+  assert.equal(a.models.length,12);
   assert.deepEqual(a.models,b.models);
-  await getOpenCodeFreeCatalog({fetchImpl});
-  assert.equal(requests,1);
+  await getOpenCodeFreeCatalog({execImpl});
+  assert.equal(calls,1);
 });
-test("stale on outage is explicitly labeled (not a successful live verification)", async () => {
+test("local catalog stale error is labeled and does not claim verified inference", async () => {
   resetOpenCodeCatalogForTests();
-  const first = await getOpenCodeFreeCatalog({fetchImpl:async()=>response(),clock:()=>100000});
-  assert.equal(first.stale,false);
-  const fallback = await getOpenCodeFreeCatalog({fetchImpl:async()=>{throw Error("offline")},force:true,clock:()=>100500});
-  assert.equal(fallback.stale,true);
-  assert.match(fallback.warning,/unverified/);
+  await getOpenCodeFreeCatalog({execImpl: async()=>({stdout:cliOutput}),clock:()=>100000});
+  const stale = await getOpenCodeFreeCatalog({execImpl:async()=>{throw Error("offline")},force:true,clock:()=>100500});
+  assert.equal(stale.stale,true);
+  assert.match(stale.warning,/unavailable/);
 });
-test("empty catalog is not mistaken for zero active models", async () => {
+test("no approved models never masquerades as a successful catalog", async () => {
   resetOpenCodeCatalogForTests();
-  await assert.rejects(getOpenCodeFreeCatalog({fetchImpl:async()=>response({data:[]})}),/free model IDs/);
+  await assert.rejects(
+    getOpenCodeFreeCatalog({execImpl:async()=>({stdout:"opencode/gpt-5.5"})}),
+    /approved free models/
+  );
 });
-test("HTTP429 enforces guard; deprecation and unavailable have separate states", () => {
-  resetOpenCodeProbeGuardForTests();
-  assert.equal(openCodeProbeCooldown(()=>1000000).blocked,false);
-  recordOpenCodeProbeResult({status:429},()=>1000000);
-  assert.equal(openCodeProbeCooldown(()=>1000001).blocked,true);
-  assert.equal(openCodeProbeCooldown(()=>1000000+15*60*1000).blocked,false);
+test("HTTP 429 is classified per model without any shared cooldown", () => {
   assert.equal(classifyOpenCodeProbeResult({status:410}),"DEPRECATED");
   assert.equal(classifyOpenCodeProbeResult({status:400,error:"Upstream request failed: Model is unavailable."}),"UNAVAILABLE");
   assert.equal(classifyOpenCodeProbeResult({status:400,error:"unknown argument"}),"INVALID_PAYLOAD");
   assert.equal(classifyOpenCodeProbeResult({status:429}),"RATE_LIMITED");
   assert.equal(classifyOpenCodeProbeResult({ok:true,status:200}),"CALLABLE");
-  resetOpenCodeProbeGuardForTests();
+});
+
+test("new free CLI models are discovered dynamically without importing paid or foreign models", () => {
+  const models = parseLocalOpenCodeFreeModels("opencode/flint-v1.1-free\nopencode/hy4-flash-free\nopencode/brand-new-free\nother/foreign-free\nopencode/paid-model\nbare-free\nopencode/big-pickle\nopencode/big-pickle\nopencode/../bad-free");
+  assert.deepEqual(models.map(m=>m.id), ["flint-v1.1-free", "hy4-flash-free", "brand-new-free", "big-pickle"]);
 });

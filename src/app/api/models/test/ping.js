@@ -1,3 +1,4 @@
+import { getModelMeta } from "open-sse/config/providerModels.js";
 import { getApiKeys } from "@/lib/localDb";
 import { resolveProviderId } from "@/shared/constants/providers.js";
 import { unwrapClineEnvelope } from "open-sse/shared/clineEnvelope.js";
@@ -125,13 +126,121 @@ export async function pingModelByKind(model, kind, baseUrl = `http://127.0.0.1:$
       return { ok: false, latencyMs, error: `HTTP ${res.status}${detail ? `: ${String(detail).slice(0, 240)}` : ""}`, status: res.status };
     }
 
-    const text = typeof parsed?.text === "string" ? parsed.text : "";
-    if (!text.trim()) {
+    if (typeof parsed?.text !== "string") {
       return { ok: false, latencyMs, status: res.status, error: "Provider returned no transcription text for this model" };
     }
     return { ok: true, latencyMs, error: null, status: res.status };
   }
 
+  if (kind === "tts") {
+    const res = await fetch(`${baseUrl}/api/v1/audio/speech`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ model, input: "test" }),
+      signal: AbortSignal.timeout(15000),
+    });
+    const latencyMs = Date.now() - start;
+    if (!res.ok) {
+      const rawText = await res.text().catch(() => "");
+      let parsed = null;
+      try { parsed = rawText ? JSON.parse(rawText) : null; } catch {}
+      const detail = parsed?.error?.message || parsed?.msg || parsed?.message || parsed?.error || rawText;
+      return { ok: false, latencyMs, error: `HTTP ${res.status}${detail ? `: ${String(detail).slice(0, 240)}` : ""}`, status: res.status };
+    }
+    const buf = await res.arrayBuffer();
+    if (buf.byteLength < 100) {
+      return { ok: false, latencyMs, status: res.status, error: "Provider returned empty audio for this model" };
+    }
+    return { ok: true, latencyMs, error: null, status: res.status };
+  }
+
+  if (kind === "video") {
+    const rawProvider = typeof model === "string" && model.includes("/") ? model.split("/")[0] : "";
+    const resolvedProvider = rawProvider ? (resolveProviderId(rawProvider) || rawProvider) : "";
+    const isAsyncVideo = resolvedProvider === "xai";
+    const endpoint = isAsyncVideo ? "/api/v1/videos/generations" : "/api/v1/video/generations";
+    const res = await fetch(`${baseUrl}${endpoint}`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        model,
+        prompt: "a blue cube rotating slowly",
+        ...(isAsyncVideo ? { duration: 1 } : {}),
+      }),
+      signal: AbortSignal.timeout(30000),
+    });
+    const latencyMs = Date.now() - start;
+    const rawText = await res.text().catch(() => "");
+    let parsed = null;
+    try { parsed = rawText ? JSON.parse(rawText) : null; } catch {}
+    if (!res.ok) {
+      const detail = parsed?.error?.message || parsed?.msg || parsed?.message || parsed?.error || rawText;
+      return { ok: false, latencyMs, error: `HTTP ${res.status}${detail ? `: ${String(detail).slice(0, 240)}` : ""}`, status: res.status };
+    }
+    const hasVideo = Boolean(parsed?.request_id || parsed?.id || parsed?.video?.url || (Array.isArray(parsed?.data) && parsed.data.length > 0));
+    if (!hasVideo) {
+      return { ok: false, latencyMs, status: res.status, error: "Provider returned no video result for this model" };
+    }
+    return { ok: true, latencyMs, error: null, status: res.status };
+  }
+
+  if (kind === "systemone") {
+    const slashIdx = typeof model === "string" ? model.indexOf("/") : -1;
+    const rawProvider = slashIdx > 0 ? model.slice(0, slashIdx) : "";
+    const rawModelId = slashIdx > 0 ? model.slice(slashIdx + 1) : model;
+    const resolvedProvider = rawProvider ? (resolveProviderId(rawProvider) || rawProvider) : "";
+    const meta = resolvedProvider ? (getModelMeta(resolvedProvider, rawModelId) || getModelMeta(rawProvider, rawModelId)) : null;
+    const isFieldsShape = meta?.payloadShape === "fields";
+
+    const res = await fetch(`${baseUrl}/api/v1/systemone`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        model,
+        state: "Customer: I was charged twice for my order this morning.",
+        ...(isFieldsShape
+          ? {
+              fields: {
+                probe: { type: "text", instructions: "Extract the billing issue reported by the customer." },
+              },
+            }
+          : {
+              questions: {
+                probe: { type: "noul", instructions: "Is the customer reporting a billing problem?" },
+              },
+            }),
+      }),
+      signal: AbortSignal.timeout(15000),
+    });
+    const latencyMs = Date.now() - start;
+    const rawText = await res.text().catch(() => "");
+    let parsed = null;
+    try { parsed = rawText ? JSON.parse(rawText) : null; } catch {}
+
+    if (!res.ok) {
+      const detail = parsed?.error?.message || parsed?.msg || parsed?.message || parsed?.error || rawText;
+      return { ok: false, latencyMs, error: `HTTP ${res.status}${detail ? `: ${String(detail).slice(0, 240)}` : ""}`, status: res.status };
+    }
+
+    const answerMap = isFieldsShape
+      ? (parsed?.fields || parsed?.values || parsed?.answers || parsed?.result)
+      : parsed?.answers;
+    const hasAnswers = answerMap && typeof answerMap === "object" && Object.keys(answerMap).length > 0;
+    if (!hasAnswers) {
+      return {
+        ok: false,
+        latencyMs,
+        status: res.status,
+        error: isFieldsShape
+          ? "Provider returned no extracted fields for this model"
+          : "Provider returned no answers for this model",
+      };
+    }
+    return { ok: true, latencyMs, error: null, status: res.status };
+  }
+
+  const isLocalColibriProbe = kind === "llm" && model === "local/qwen3-coder-30b";
+  const isOpenCodeProbe = kind === "llm" && /^(oc|opencode)\//i.test(model);
   const res = await fetch(`${baseUrl}/api/v1/chat/completions`, {
     method: "POST",
     headers,
@@ -141,11 +250,11 @@ export async function pingModelByKind(model, kind, baseUrl = `http://127.0.0.1:$
       // their budget on chain-of-thought before emitting an answer. A tiny probe like
       // max_tokens:16 starves the answer and yields a false "no choices" failure.
       // See issue #3010.
-      max_tokens: Math.max(16,Math.min(1024,Number(maxOutputTokens)||1024)),
+      max_tokens: isLocalColibriProbe ? Math.max(2,Math.min(8,Number(maxOutputTokens)||8)) : Math.max(16,Math.min(1024,Number(maxOutputTokens)||1024)),
       stream: false,
-      messages: [{ role: "user", content: "hi" }],
+      messages: [{ role: "user", content: isLocalColibriProbe || isOpenCodeProbe ? "Reply exactly OK." : "hi" }],
     }),
-    signal: AbortSignal.timeout(15000),
+    signal: AbortSignal.timeout(isLocalColibriProbe ? 90000 : isOpenCodeProbe ? 115000 : 15000),
   });
   const latencyMs = Date.now() - start;
 

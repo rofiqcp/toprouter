@@ -1,3 +1,5 @@
+import { withRequestAdmission } from "../services/requestAdmission.js";
+import { enforceKeyTarget } from "../services/keyPolicy.js";
 // Image Edit handler — wraps imageGeneration but injects _kind: "imageEdit"
 // so the provider adapter can select the correct URL.
 
@@ -20,6 +22,10 @@ import * as log from "../utils/logger.js";
 const NO_AUTH_PROVIDERS = new Set(["sdwebui", "comfyui"]);
 
 export async function handleImageEdit(request) {
+  return withRequestAdmission(request, scoped=>handleImageEditAdmitted(scoped));
+}
+
+async function handleImageEditAdmitted(request) {
   let body;
   try {
     body = await request.json();
@@ -48,6 +54,9 @@ export async function handleImageEdit(request) {
   if (!body.prompt) return errorResponse(HTTP_STATUS.BAD_REQUEST, "Missing required field: prompt");
 
   // Combo expansion
+  const policyError = await enforceKeyTarget(request, modelStr);
+  if (policyError) return policyError;
+
   const comboModels = await getComboModels(modelStr);
   if (comboModels) {
     const comboStrategies = settings.comboStrategies || {};

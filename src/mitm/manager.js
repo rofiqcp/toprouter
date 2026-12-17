@@ -38,7 +38,8 @@ async function resolveMitmRouterBaseUrl() {
   }
 }
 
-const MITM_PORT = 443;
+const MITM_PORT = Number(process.env.MITM_PORT || 443);
+const MITM_PROXY_PORT = Number(process.env.MITM_PROXY_PORT || 0);
 const MITM_WIN_NODE_PORT = 8443;
 const PID_FILE = path.join(MITM_DIR, ".mitm.pid");
 const LOCK_FILE = path.join(MITM_DIR, ".mitm.lock");
@@ -251,6 +252,8 @@ async function restoreToolDNS(sudoPassword) {
   const password = sudoPassword || getCachedPassword() || await loadEncryptedPassword();
   for (const [tool, enabled] of Object.entries(state)) {
     if (!enabled || !TOOL_HOSTS[tool]) continue;
+    // Do not restore Antigravity DNS interception in account-protection mode.
+    if (tool === "antigravity" && process.env.ALLOW_UNOFFICIAL_ANTIGRAVITY_PROXY !== "true") continue;
     try {
       await addDNSEntry(tool, password);
     } catch (e) {
@@ -429,8 +432,8 @@ async function scheduleMitmRestart(apiKey) {
       return;
     }
     const password = getCachedPassword() || await loadEncryptedPassword();
-    if (!password && !IS_WIN) {
-      err("No cached password, cannot auto-restart");
+    if (!password && !IS_WIN && MITM_PORT < 1024) {
+      err("No cached password, cannot auto-restart privileged port");
       mitmIsRestarting = false;
       return;
     }
@@ -514,6 +517,9 @@ async function startServer(apiKey, sudoPassword, forceKillPort443 = false) {
     const portStatus = await checkPort443Free();
     if (portStatus === "in-use" || portStatus === "no-permission") {
       const owner = await getPort443Owner(sudoPassword);
+      if (MITM_PORT !== 443) {
+        throw new Error(`MITM port ${MITM_PORT} is already in use`);
+      }
       if (owner) {
         const shortName = owner.name.includes("/")
           ? owner.name.split("/").filter(Boolean).pop()
@@ -618,7 +624,7 @@ async function startServer(apiKey, sudoPassword, forceKillPort443 = false) {
     );
 
     if (_updateSettings) await _updateSettings({ mitmCertInstalled: true }).catch(() => { });
-  } else if (isSudoAvailable()) {
+  } else if (isSudoAvailable() && MITM_PORT < 1024) {
     // Pass HOME explicitly so os.homedir() resolves to the unprivileged user's home
     // instead of /root when sudo resets the environment.
     const inlineCmd = [
@@ -626,6 +632,8 @@ async function startServer(apiKey, sudoPassword, forceKillPort443 = false) {
       `ROUTER_API_KEY=${shellQuoteSingle(apiKey)}`,
       `MITM_ROUTER_BASE=${shellQuoteSingle(mitmRouterBase)}`,
       "NODE_ENV=production",
+      `MITM_PORT=${MITM_PORT}`,
+      `MITM_PROXY_PORT=${MITM_PROXY_PORT}`,
       shellQuoteSingle(process.execPath),
       shellQuoteSingle(effectiveServerPath),
     ].join(" ");
@@ -646,6 +654,8 @@ async function startServer(apiKey, sudoPassword, forceKillPort443 = false) {
         ...process.env,
         ROUTER_API_KEY: apiKey,
         NODE_ENV: "production",
+        MITM_PORT: String(MITM_PORT),
+        MITM_PROXY_PORT: String(MITM_PROXY_PORT),
         MITM_ROUTER_BASE: mitmRouterBase,
       },
     });
@@ -821,6 +831,9 @@ async function stopServer(sudoPassword) {
  * Enable DNS for a specific tool (requires server running)
  */
 async function enableToolDNS(tool, sudoPassword) {
+  if (tool === "antigravity" && process.env.ALLOW_UNOFFICIAL_ANTIGRAVITY_PROXY !== "true") {
+    throw new Error("Antigravity DNS interception is disabled to protect the Google consumer subscription.");
+  }
   const status = await getMitmStatus();
   if (!status.running) throw new Error("MITM server is not running. Start the server first.");
 

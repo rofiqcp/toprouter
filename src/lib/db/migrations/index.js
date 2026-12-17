@@ -6,10 +6,13 @@ import m002 from "./002-usage-timestamp-to-timestamptz.js";
 import m003 from "./003-oauth-clients.js";
 import m004 from "./004-remove-usage-dedup-index.js";
 import m005 from "./005-api-key-fingerprints.js";
+import m006 from "./006-api-key-policy.js";
 
-const createMigration = (version, name, upFn) => ({ version, name, up: upFn });
+import m007 from "./007-gateway-admissions.js";
+import m008 from "./008-api-key-access.js";
+import m009 from "./009-combo-token-limits.js";
 
-export const MIGRATIONS = [m001, m002, m003, m004, m005].sort((a, b) => a.version - b.version);
+export const MIGRATIONS = [m001, m002, m003, m004, m005, m006, m007, m008, m009].sort((a, b) => a.version - b.version);
 
 export function latestVersion() {
   return MIGRATIONS.length ? MIGRATIONS[MIGRATIONS.length - 1].version : 0;

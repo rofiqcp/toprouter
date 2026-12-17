@@ -1,3 +1,5 @@
+import { withRequestAdmission } from "../services/requestAdmission.js";
+import { enforceKeyTarget } from "../services/keyPolicy.js";
 import {
   getProviderCredentials,
   markAccountUnavailable,
@@ -13,6 +15,7 @@ import { HTTP_STATUS } from "open-sse/config/runtimeConfig.js";
 import * as log from "../utils/logger.js";
 import { updateProviderCredentials, checkAndRefreshToken } from "../services/tokenRefresh.js";
 import { handleComboChat, getComboModelsFromData } from "open-sse/services/combo.js";
+import { getKeyAccessContext, enforceKeyAccessProvider } from "../services/keyAccess.js";
 
 /**
  * Handle web search request for the SSE/Next.js server.
@@ -21,6 +24,10 @@ import { handleComboChat, getComboModelsFromData } from "open-sse/services/combo
  * @param {Request} request
  */
 export async function handleSearch(request) {
+  return withRequestAdmission(request, scoped=>handleSearchAdmitted(scoped));
+}
+
+async function handleSearchAdmitted(request) {
   let body;
   try {
     body = await request.json();
@@ -71,6 +78,13 @@ export async function handleSearch(request) {
   // Combo expansion: providerInput may be a combo name → run fallback/round-robin across providers
   const combos = await getCombos();
   const comboModels = getComboModelsFromData(providerInput, combos);
+  const policyError = await enforceKeyTarget(request, providerInput, "provider", comboModels);
+  if (policyError) return policyError;
+
+  // Per-key access control: the provider IS the model here, so a
+  // restricted key needs the provider id (or the combo) on its list.
+  const keyAccessDenied = await enforceKeyAccessProvider(await getKeyAccessContext(request), providerInput, comboModels);
+  if (keyAccessDenied) return keyAccessDenied;
   if (comboModels) {
     const comboStrategies = settings.comboStrategies || {};
     const comboStrategy = comboStrategies[providerInput]?.fallbackStrategy || settings.comboStrategy || "fallback";

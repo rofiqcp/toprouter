@@ -14,36 +14,34 @@ import {
 } from "recharts";
 import Card from "@/shared/components/Card";
 
-const fmtTokens = (n) => {
-  if (n >= 1000000) return `${(n / 1000000).toFixed(1)}M`;
-  if (n >= 1000) return `${(n / 1000).toFixed(1)}K`;
-  return String(n || 0);
-};
+import { fmtCompactTokens as fmtTokens } from "./tokenDisplay.js";
 
 const fmtCost = (n) => `$${(n || 0).toFixed(4)}`;
 
-export default function UsageChart({ period = "7d" }) {
+export default function UsageChart({ period = "7d", refreshKey = 0 }) {
   const [data, setData] = useState([]);
   const [loading, setLoading] = useState(true);
   const [viewMode, setViewMode] = useState("tokens");
 
-  const fetchData = useCallback(async () => {
+  const fetchData = useCallback(async (signal) => {
     setLoading(true);
     try {
-      const res = await fetch(`/api/usage/chart?period=${period}`);
+      const res = await fetch("/api/usage/chart?period=" + encodeURIComponent(period) + (refreshKey ? "&fresh=1" : ""), { cache: "no-store", signal });
       if (res.ok) {
         const json = await res.json();
-        setData(json);
+        if (!signal.aborted) setData(json);
       }
     } catch (e) {
-      console.error("Failed to fetch chart data:", e);
+      if (e.name !== "AbortError") console.error("Failed to fetch chart data:", e);
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
-  }, [period]);
+  }, [period, refreshKey]);
 
   useEffect(() => {
-    fetchData();
+    const controller = new AbortController();
+    queueMicrotask(() => { if (!controller.signal.aborted) fetchData(controller.signal); });
+    return () => controller.abort();
   }, [fetchData]);
 
   const hasData = data.some((d) => d.tokens > 0 || d.cost > 0);
@@ -138,4 +136,5 @@ export default function UsageChart({ period = "7d" }) {
 
 UsageChart.propTypes = {
   period: PropTypes.string,
+  refreshKey: PropTypes.number,
 };

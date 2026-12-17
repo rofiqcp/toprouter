@@ -1,9 +1,12 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { cn } from "@/shared/utils/cn";
 import Button from "./Button";
 import Tooltip from "./Tooltip";
+
+let scrollLocks = 0;
+let originalOverflow;
 
 export default function Modal({
   isOpen,
@@ -24,27 +27,49 @@ export default function Modal({
     full: "max-w-4xl",
   };
 
+  const dialog = useRef(null);
   useEffect(() => {
-    if (isOpen) {
+    if (!isOpen) return;
+    const previous = document.activeElement;
+    const root = dialog.current;
+    if (scrollLocks++ === 0) {
+      originalOverflow = document.body.style.overflow;
       document.body.style.overflow = "hidden";
-    } else {
-      document.body.style.overflow = "";
     }
-    return () => { document.body.style.overflow = ""; };
+    if (!root.contains(previous)) root.focus({preventScroll:true});
+    return () => {
+      if (--scrollLocks === 0) document.body.style.overflow = originalOverflow;
+      if (previous?.isConnected) previous.focus({preventScroll:true});
+    };
   }, [isOpen]);
 
   useEffect(() => {
-    const handleEscape = (e) => {
-      if (e.key === "Escape" && isOpen) onClose();
+    if (!isOpen) return;
+    const handleKey = event => {
+      const root = dialog.current;
+      if (event.defaultPrevented || !root || Array.from(document.querySelectorAll("[data-router-modal]")).at(-1) !== root) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        onClose?.();
+      } else if (event.key === "Tab") {
+        const controls = [...root.querySelectorAll("button, input, textarea, select, a[href], [tabindex]")].filter(el=>el.tabIndex>=0 && !el.disabled && el.getClientRects().length);
+        const first = controls[0] || root, last = controls.at(-1) || root;
+        if (document.activeElement === root || !root.contains(document.activeElement) ||
+            document.activeElement === (event.shiftKey ? first : last)) {
+          event.preventDefault();
+          (event.shiftKey ? last : first).focus();
+        }
+      }
     };
-    document.addEventListener("keydown", handleEscape);
-    return () => document.removeEventListener("keydown", handleEscape);
+    document.addEventListener("keydown",handleKey);
+    return () => document.removeEventListener("keydown",handleKey);
   }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div ref={dialog} data-router-modal="" role="dialog" aria-modal="true" aria-label={typeof title === "string" ? title : undefined} tabIndex={-1} className="fixed inset-0 z-50 flex items-center justify-center p-4 outline-none">
       {/* Overlay */}
       <div
         className="absolute inset-0 bg-black/50 backdrop-blur-[2px] fade-in"
@@ -54,7 +79,7 @@ export default function Modal({
       {/* Modal content */}
       <div
         className={cn(
-          "relative w-full bg-surface",
+          "relative flex min-w-0 w-full flex-col max-h-[calc(100dvh-2rem)] bg-surface",
           "border border-border-subtle",
           "rounded-[14px] shadow-[var(--shadow-elev)]",
           "fade-in",
@@ -71,7 +96,7 @@ export default function Modal({
                 <div className="hidden md:flex items-center gap-2 mr-4 ml-2">
                   <Tooltip text="Close" position="top" color="#FF5F56">
                     <button
-                      onClick={onClose}
+                      type="button" onClick={onClose}
                       aria-label="Close"
                       title="Close"
                       className="w-4 h-4 rounded-full bg-[#FF5F56] hover:brightness-90 transition-all cursor-pointer flex items-center justify-center group/dot"
@@ -89,7 +114,7 @@ export default function Modal({
             </div>
             {/* X button — mobile only */}
             <button
-              onClick={onClose}
+              type="button" onClick={onClose}
               aria-label="Close"
               className="md:hidden p-1.5 rounded-[10px] text-text-muted hover:bg-surface-2 hover:text-text-main transition-colors"
             >
@@ -99,11 +124,11 @@ export default function Modal({
         )}
 
         {/* Body */}
-        <div className="p-6 max-h-[calc(85vh-100px)] overflow-y-auto custom-scrollbar">{children}</div>
+        <div className="min-h-0 p-4 sm:p-6 max-h-[calc(85dvh-100px)] overflow-y-auto overscroll-contain custom-scrollbar">{children}</div>
 
         {/* Footer */}
         {footer && (
-          <div className="flex items-center justify-end gap-3 p-6 border-t border-border-subtle">
+          <div className="flex flex-wrap items-center justify-end gap-3 p-4 sm:p-6 border-t border-border-subtle">
             {footer}
           </div>
         )}
@@ -131,7 +156,7 @@ export function ConfirmModal({
       size="sm"
       footer={
         <>
-          <Button variant="ghost" onClick={onClose} disabled={loading}>
+          <Button variant="ghost" type="button" onClick={onClose} disabled={loading}>
             {cancelText}
           </Button>
           <Button variant={variant} onClick={onConfirm} loading={loading}>

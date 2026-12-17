@@ -3,17 +3,8 @@ export default {
   version: 3,
   name: "oauth-clients",
   async up(db) {
-    await db.exec(`
-      CREATE TABLE IF NOT EXISTS oauthClients (
-        id TEXT PRIMARY KEY,
-        name TEXT NOT NULL,
-        label TEXT,
-        isActive INTEGER DEFAULT 1,
-        createdAt TEXT NOT NULL,
-        lastUsedAt TEXT
-      )
-    `);
-    await db.exec(`CREATE INDEX IF NOT EXISTS idx_oc_active ON oauthClients(isActive)`);
+    await db.query("\n      CREATE TABLE IF NOT EXISTS oauthclients (\n        id TEXT PRIMARY KEY,\n        name TEXT NOT NULL,\n        label TEXT,\n        isActive INTEGER DEFAULT 1,\n        createdAt TEXT NOT NULL,\n        lastUsedAt TEXT\n      )\n    ");
+    await db.query("CREATE INDEX IF NOT EXISTS idx_oc_active ON oauthclients(isActive)");
     console.log("[migration 003] oauthClients created");
   },
 };

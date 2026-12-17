@@ -6,6 +6,7 @@ export const BENCH_PROFILES=Object.freeze({
  streaming:{prompt:"Write a concise explanation of how to make a paper airplane in three steps.",maxOutputTokens:128,stream:true,quality:false},
  stability:{prompt:"Reply with the word READY.",maxOutputTokens:64,stream:false,quality:false},
  quality:{prompt:"Reply with only a valid JSON object containing a boolean key named ready whose value is true.",maxOutputTokens:96,stream:false,quality:true},
+ suite:{prompt:"Versioned local screening",maxOutputTokens:256,stream:false,quality:true},
  tool:{prompt:"Call the add function with a=2 and b=3. Do not provide a normal text answer.",maxOutputTokens:96,stream:false,quality:true}
 });
 export const BENCH_WEIGHTS=Object.freeze({
@@ -32,7 +33,7 @@ export function scoreAggregate(a,mode="balanced"){
  // with streaming candidate scores. JSON evaluation tests objective tasks only.
  if(a.profile==="latency")weights={reliability:40,p95:45,cost:15};
  if(a.profile==="stability")weights={reliability:70,p95:30};
- if(a.profile==="quality"||a.profile==="tool")weights={reliability:30,quality:70};
+ if(["quality","tool","suite"].includes(a.profile))weights={reliability:30,quality:70};
  const fields={
   reliability:valid(a.successRate)?100*a.successRate:null,
   quality:valid(a.qualityAccuracy)?100*a.qualityAccuracy:null,
@@ -43,7 +44,7 @@ export function scoreAggregate(a,mode="balanced"){
  };
  const missing=Object.keys(weights).filter(k=>weights[k]>0&&fields[k]===null);
  const enough=a.attempts>=20&&a.successes>=15;
- if(a.profile==="quality"&&a.qualityCaseCount<5)missing.push("objective-task-coverage");
+ if((a.profile==="quality"&&a.qualityCaseCount<5)||(a.profile==="suite"&&a.qualityCaseCount<20))missing.push("objective-task-coverage");
  if(missing.length||!enough)return {score:null,status:"unranked",missing,reason:missing.length?"Missing "+missing.join(", "):"Requires 20 attempts and 15 valid responses"};
  const total=Object.entries(weights).reduce((n,[k,w])=>n+w*fields[k]/100,0);
  return {score:round(total,1),status:"ranked",missing:[],reason:null};
@@ -76,8 +77,11 @@ export function aggregateSamples(samples,{profile="streaming",modelId=null}={}){
   chunkCount:Math.round(numbers("chunkCount").reduce((a,b)=>a+b,0)),
   throughputRequestsPerSecond:null,
   estimatedCostUsd:totalCost,costPer1kOutputUsd:totalCost!==null&&totalOutput>0?round(totalCost*1000/totalOutput,8):null,
-  qualityAccuracy:["quality","tool"].includes(profile)&&attempts?round(rows.filter(x=>x.qualityPass===true).length/attempts,4):null,
-  qualityCaseCount:profile==="quality"?new Set(rows.map(x=>x.caseId).filter(Boolean)).size:0,
+  qualityAccuracy:["quality","tool","suite"].includes(profile)&&attempts?round(rows.filter(x=>x.qualityPass===true).length/attempts,4):null,
+  qualityCaseCount:["quality","suite"].includes(profile)?new Set(rows.map(x=>x.caseId).filter(Boolean)).size:0,
+  categories:profile==="suite"?Object.fromEntries(["math","reasoning","coding","instruction","retrieval"].map(category=>{
+   const group=rows.filter(x=>x.caseId?.startsWith(category+"-"));return [category,{attempts:group.length,passed:group.filter(x=>x.qualityPass===true).length}];
+  })):null,
   measuredAt:new Date().toISOString(),
   confidence:attempts>=20&&successes>=15?"rankable":attempts>=5?"provisional":"insufficient",
   note:"Metrics are client-observed and per-profile. Token-dependent fields absent when provider usage is missing. Cost based on configured rates only, not actual invoice."

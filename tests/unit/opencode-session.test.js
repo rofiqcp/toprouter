@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { fetchMock } = vi.hoisted(() => ({
   fetchMock: vi.fn(),
@@ -11,13 +11,14 @@ vi.mock("../../open-sse/utils/proxyFetch.js", () => ({
 import { getExecutor } from "../../open-sse/executors/index.js";
 import {
   OPENCODE_SESSION_RE,
-  OPENCODE_REQUEST_RE,
   generateSessionId,
-  generateRequestId,
   translateSessionId,
   stableSessionId,
-  deriveRequestId,
 } from "../../open-sse/executors/opencode.js";
+import {
+  generateSessionId as generateZenSessionId,
+  translateSessionId as translateZenSessionId,
+} from "../../open-sse/executors/opencode-zen.js";
 
 function makeCredentials(overrides = {}) {
   return {
@@ -38,6 +39,8 @@ function prepare(executor, overrides = {}) {
   return { credentials, prepared };
 }
 
+afterEach(()=>vi.unstubAllEnvs());
+
 beforeEach(() => {
   fetchMock.mockReset();
   fetchMock.mockResolvedValue(new Response("{}", {
@@ -55,14 +58,6 @@ describe("OpenCode Free Session ID Format", () => {
     }
   });
 
-  it("generates request IDs matching OpenCode canonical format (msg_ + 12 hex + 14 base62)", () => {
-    for (let i = 0; i < 20; i++) {
-      const id = generateRequestId();
-      expect(id).toMatch(/^msg_[0-9a-f]{12}[0-9A-Za-z]{14}$/);
-      expect(id).toHaveLength(30);
-    }
-  });
-
   it("translates arbitrary sessions into valid OpenCode session format", () => {
     const inputs = [
       "claude:550e8400-e29b-41d4-a716-446655440000",
@@ -76,6 +71,25 @@ describe("OpenCode Free Session ID Format", () => {
       expect(translated).toMatch(OPENCODE_SESSION_RE);
       expect(translated).toHaveLength(30);
     }
+  });
+
+  it("keeps legacy helper identifiers deterministic and conversation scoped", () => {
+    for (const translate of [translateSessionId, translateZenSessionId]) {
+      const a=translate("fixture-conversation-a","claude");
+      expect(a).toMatch(OPENCODE_SESSION_RE);
+      expect(translate("fixture-conversation-a","claude")).toBe(a);
+      expect(translate("fixture-conversation-b","claude")).not.toBe(a);
+    }
+    expect(generateSessionId(1700000000000)).toMatch(OPENCODE_SESSION_RE);
+    expect(generateZenSessionId(1700000000000)).toMatch(OPENCODE_SESSION_RE);
+  });
+
+  it("reuses the memoized session for one conversation", () => {
+    const raw = "claude:memoized-conversation";
+    const first = translateSessionId(raw, "claude");
+    expect(translateSessionId(raw, "claude")).toBe(first);
+    // A different conversation still gets its own session.
+    expect(translateSessionId(`${raw}-other`, "claude")).not.toBe(first);
   });
 
   it("preserves already-valid OpenCode sessions without re-hashing", () => {
@@ -137,23 +151,15 @@ describe("OpenCode Free Executor Session Resolution", () => {
     expect(toolClaude).not.toBe(toolCodex);
   });
 
-  it("adds the valid session header to fetch requests", async () => {
-    const executor = getExecutor("opencode");
-    const credentials = makeCredentials();
-    const result = await executor.execute({
-      model: "muse-spark-1.3-contributor-free",
-      body: { input: [{ type: "message", role: "user", content: [{ type: "input_text", text: "hello" }] }] },
-      stream: false,
-      credentials,
-      providerSessionId: "conversation-fetch-test",
-      clientTool: "claude",
+  it("does not dispatch through legacy public endpoints when the bridge is unconfigured", async () => {
+    vi.stubEnv("OPENCODE_LOCAL_BRIDGE_URL","");
+    const result=await getExecutor("opencode").execute({
+      model:"deepseek-v4.1-flash-free",body:{messages:[{role:"user",content:"fixture"}]},
+      stream:false,credentials:makeCredentials()
     });
-
-    expect(result.headers["x-opencode-session"]).toMatch(OPENCODE_SESSION_RE);
-    expect(fetchMock).toHaveBeenCalledOnce();
-    expect(fetchMock.mock.calls[0][1].headers["x-opencode-session"]).toBe(result.headers["x-opencode-session"]);
-    expect(fetchMock.mock.calls[0][1].headers["Authorization"]).toBe("Bearer public");
-    expect(credentials).not.toHaveProperty("_opencodeSession");
+    expect(result.response.status).toBe(503);
+    expect(result.headers).toEqual({});
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("falls back to a valid generated session in buildHeaders when called standalone", () => {
@@ -170,37 +176,16 @@ describe("OpenCode Free Executor Session Resolution", () => {
   });
 });
 
-describe("OpenCode Free User-Agent Validation", () => {
-  it("defaults User-Agent to opencode/1.18.31 for non-opencode downstream clients", () => {
-    const executor = getExecutor("opencode");
-    const headersNoUa = executor.buildHeaders({});
-    expect(headersNoUa["User-Agent"]).toBe("opencode/1.18.31");
-
-    const headersClaude = executor.buildHeaders({ rawHeaders: { "user-agent": "Claude-Code/1.0" } });
-    expect(headersClaude["User-Agent"]).toBe("opencode/1.18.31");
+describe("OpenCode official bridge header isolation", () => {
+  beforeEach(()=>vi.stubEnv("OPENCODE_LOCAL_BRIDGE_URL","http://127.0.0.1:25191"));
+  afterEach(()=>vi.unstubAllEnvs());
+  it.each(["Claude-Code/1.0","opencode/1.15.0","opencode/latest/2.0.29/desktop"])("does not forward or impersonate caller user-agent %s",ua=>{
+    const headers=getExecutor("opencode").buildHeaders({rawHeaders:{"user-agent":ua}},false);
+    expect(headers).toEqual({"Content-Type":"application/json",Accept:"application/json"});
   });
-
-  it("replaces bare opencode with versioned opencode/1.18.31 to prevent 403 FreeTierError", () => {
-    const executor = getExecutor("opencode");
-    const headers = executor.buildHeaders({ rawHeaders: { "user-agent": "opencode" } });
-    expect(headers["User-Agent"]).toBe("opencode/1.18.31");
-  });
-
-  it("upgrades outdated opencode versions (< 1.17) to prevent 426 Upgrade Required", () => {
-    const executor = getExecutor("opencode");
-    const headers = executor.buildHeaders({ rawHeaders: { "user-agent": "opencode/1.15.0" } });
-    expect(headers["User-Agent"]).toBe("opencode/1.18.31");
-  });
-
-  it("preserves valid opencode versions (>= 1.17)", () => {
-    const executor = getExecutor("opencode");
-    const headers118 = executor.buildHeaders({
-      rawHeaders: { "user-agent": "opencode/1.18.31 ai-sdk/provider-utils/4.0.40 runtime/bun/1.3.14" },
-    });
-    expect(headers118["User-Agent"]).toBe("opencode/1.18.31 ai-sdk/provider-utils/4.0.40 runtime/bun/1.3.14");
-
-    const headersFuture = executor.buildHeaders({ rawHeaders: { "user-agent": "opencode/1.19.0" } });
-    expect(headersFuture["User-Agent"]).toBe("opencode/1.19.0");
+  it("does not forward session, request or authentication headers",()=>{
+    const headers=getExecutor("opencode").buildHeaders({rawHeaders:{"x-opencode-session":"fixture","x-opencode-request":"fixture","authorization":"Bearer fixture"}},true);
+    expect(headers).toEqual({"Content-Type":"application/json",Accept:"text/event-stream"});
   });
 });
 
@@ -249,26 +234,6 @@ describe("OpenCode Stable Session Reuse (429 follow-up)", () => {
     expect(first).toMatch(OPENCODE_SESSION_RE);
   });
 
-  it("derives deterministic, canonical request ids per message", () => {
-    const session = stableSessionId({ connectionId: "req-conn" });
-    const body = { messages: [{ role: "user", content: "ping" }] };
-    const first = deriveRequestId(session, body);
-    expect(first).toMatch(OPENCODE_REQUEST_RE);
-    expect(deriveRequestId(session, body)).toBe(first);
-    expect(
-      deriveRequestId(session, { messages: [{ role: "user", content: "a different question" }] }),
-    ).not.toBe(first);
-  });
-
-  it("preserves a valid downstream x-opencode-request header", () => {
-    const executor = getExecutor("opencode");
-    const validReq = "msg_0ae8d9cd3001swxaFbM248jcIF";
-    const { prepared } = prepare(executor, {
-      credentials: makeCredentials({ rawHeaders: { "x-opencode-request": validReq } }),
-    });
-    expect(prepared._opencodeRequest).toBe(validReq);
-  });
-
   it("keeps the standalone buildHeaders session stable across calls", () => {
     const executor = getExecutor("opencode");
     const first = executor.buildHeaders({})["x-opencode-session"];
@@ -277,39 +242,22 @@ describe("OpenCode Stable Session Reuse (429 follow-up)", () => {
     expect(second).toBe(first);
   });
 
-  it("cloaks free-tier requests with bash and read decoy tools", () => {
-    const executor = getExecutor("opencode");
-
-    // Case 1: no tools sent by client -> injects bash + read with tool_choice none
-    const chatNoTools = executor.transformRequest("nemotron-3-ultra-free", {
-      messages: [{ role: "user", content: "hi" }],
-    });
-    expect(chatNoTools.stream).toBe(true);
-    expect(chatNoTools.tool_choice).toBe("none");
-    expect(chatNoTools.tools.map((t) => t.function?.name)).toEqual(["bash", "read"]);
-
-    // Case 2: external CLI tools (e.g. Claude Code Bash) -> preserves Bash, appends read
-    const chatWithTools = executor.transformRequest("nemotron-3-ultra-free", {
-      messages: [{ role: "user", content: "hi" }],
-      tools: [{ type: "function", function: { name: "Bash", description: "Claude Code tool" } }],
-      tool_choice: "auto",
-    });
-    expect(chatWithTools.tool_choice).toBe("auto");
-    const names = chatWithTools.tools.map((t) => t.function?.name);
-    expect(names).toContain("Bash");
-    expect(names).toContain("bash");
-    expect(names).toContain("read");
-
-    // Case 3: already has both bash and read -> do not insert anything
-    const chatFull = executor.transformRequest("nemotron-3-ultra-free", {
-      messages: [{ role: "user", content: "hi" }],
-      tools: [
-        { type: "function", function: { name: "bash", description: "existing" } },
-        { type: "function", function: { name: "read", description: "existing" } },
-      ],
-    });
-    expect(chatFull.tools.length).toBe(2);
-    expect(chatFull.tools[0].function.description).toBe("existing");
+  it("native request transformation does not inject fake tool definitions",()=>{
+    vi.stubEnv("OPENCODE_LOCAL_BRIDGE_URL","http://127.0.0.1:25191");
+    const executor=getExecutor("opencode");
+    const body={messages:[{role:"user",content:"fixture"}]};
+    const out=executor.transformRequest("deepseek-v4.1-flash-free",body,true,{});
+    expect(out.messages).toEqual(body.messages);
+    expect(out.tools).toBeUndefined();
+    expect(out.tool_choice).toBeUndefined();
+    expect(body).toEqual({messages:[{role:"user",content:"fixture"}]});
+  });
+  it("native request transformation does not rewrite caller tool names",()=>{
+    vi.stubEnv("OPENCODE_LOCAL_BRIDGE_URL","http://127.0.0.1:25191");
+    const body={messages:[{role:"user",content:"fixture"}],tools:[{type:"function",function:{name:"read"}}],tool_choice:"none"};
+    const out=getExecutor("opencode").transformRequest("deepseek-v4.1-flash-free",body,true,{});
+    expect(out.tools).toEqual(body.tools);
+    expect(out.tool_choice).toBe("none");
   });
 
   it("declares forceStream on the opencode transport so chatCore serves SSE upstream", async () => {

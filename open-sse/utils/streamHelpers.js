@@ -1,40 +1,21 @@
 import { FORMATS } from "../translator/formats.js";
+import { fallbackToolCallId } from "../translator/concerns/toolCall.js";
 import { buildErrorBody } from "./error.js";
 import { SSE_DONE } from "./sseConstants.js";
 
 const sharedEncoder = new TextEncoder();
 
-// Parse SSE data line
+// Parse standard SSE and provider NDJSON without logging payload contents.
 export function parseSSELine(line, format = null) {
-  if (!line) return null;
-
-  // NDJSON format (Ollama): raw JSON lines without "data:" prefix
-  if (format === FORMATS.OLLAMA) {
-    const trimmed = line.trim();
-    if (trimmed.startsWith("{")) {
-      try {
-        return JSON.parse(trimmed);
-      } catch (error) {
-        return null;
-      }
-    }
-    return null;
+  if (typeof line !== "string" || !line.trim()) return null;
+  const trimmed = line.trim();
+  if ((format === FORMATS.OLLAMA || format === null) && trimmed.startsWith("{")) {
+    try { return JSON.parse(trimmed); } catch { return null; }
   }
-
-  // Standard SSE format: "data: {...}"
-  if (line.charCodeAt(0) !== 100) return null; // 'd' = 100
-
-  const data = line.slice(5).trim();
+  if (!trimmed.startsWith("data:")) return null;
+  const data = trimmed.slice(5).trim();
   if (data === "[DONE]") return { done: true };
-
-  try {
-    return JSON.parse(data);
-  } catch (error) {
-    if (data.length > 0 && data.length < 1000) {
-      console.log(`[WARN] Failed to parse SSE line (${data.length} chars): ${data.substring(0, 100)}...`);
-    }
-    return null;
-  }
+  try { return JSON.parse(data); } catch { return null; }
 }
 
 // Check if chunk has valuable content (not empty)
@@ -63,6 +44,50 @@ export function hasValuableContent(chunk, format) {
   }
 
   return true; // Other formats: keep all chunks
+}
+
+// Ensure every streamed tool_call carries an id.
+//
+// OpenAI's streaming contract: the id and function.name arrive on the FIRST
+// fragment of a tool call; later fragments carry only `index` + argument
+// deltas. Some providers instead open a brand-new `index` in a late fragment
+// and omit the id entirely. Strict OpenAI-compatible clients
+// (@ai-sdk/openai-compatible) then throw
+// "AI_InvalidResponseDataError: Expected 'id' to be a string." and abort the
+// whole turn.
+//
+// Fix: remember the id per tool-call index, and mint one when a fragment
+// opens an index the client has not seen yet. The id must be stable for the
+// rest of the call, so a later fragment with the same index reuses it.
+//
+// Returns true when a chunk was modified.
+export function ensureStreamToolCallIds(chunk, seenIds) {
+  if (!chunk?.choices?.length) return false;
+  let changed = false;
+
+  for (const choice of chunk.choices) {
+    const calls = choice?.delta?.tool_calls;
+    if (!Array.isArray(calls)) continue;
+
+    for (const tc of calls) {
+      if (!tc || typeof tc !== "object") continue;
+
+      if (typeof tc.id === "string" && tc.id.length > 0) {
+        if (tc.index !== undefined) seenIds.set(tc.index, tc.id);
+        continue;
+      }
+
+      // No id on this fragment. Reuse the one already seen for this index, or
+      // mint one when the index is new to the client.
+      const known = tc.index !== undefined ? seenIds.get(tc.index) : undefined;
+      const id = known || fallbackToolCallId(tc.index);
+      tc.id = id;
+      if (tc.index !== undefined) seenIds.set(tc.index, id);
+      changed = true;
+    }
+  }
+
+  return changed;
 }
 
 // Fix invalid id (generic or too short)

@@ -1,3 +1,4 @@
+import { firstRow } from "../../src/lib/db/queryResults.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {modelDb,cooldownPolicy,readHealth,recordHealth,claimProbe,saveCatalog,modelCatalog,saveCatalogTest,deleteCatalog} from "../../src/lib/models/modelControl.js";
@@ -20,7 +21,7 @@ test("P1 two transient failures open cooldown; only one half-open probe is lease
  await recordHealth(id,{ok:false,status:503},policy);
  const hot=await readHealth(id);assert.equal(hot.state,"cooldown");
  const db=await modelDb();
- await db.run("UPDATE modelhealth SET untilms=? WHERE id=?",["1",id]);
+ await db.query("UPDATE modelhealth SET untilms=$1 WHERE id=$2",["1",id]);
  const observed=await readHealth(id);assert.equal(observed.state,"probe");
  const results=await Promise.all([claimProbe(id,"A"),claimProbe(id,"B"),claimProbe(id,"C")]);
  assert.equal(results.filter(Boolean).length,1);
@@ -161,10 +162,10 @@ test("P0 global job constraint rejects simultaneous conflicting job types",async
  assert.equal(rejected.length,1);
  assert.match(String(rejected[0].reason),/job|active|conflict/i);
  const db=await modelDb();
- assert.equal(Number((await db.get("SELECT COUNT(*) AS n FROM modeljobs WHERE state='queued'")).n),1);
+ assert.equal(Number((await db.query("SELECT COUNT(*) AS n FROM modeljobs WHERE state='queued'").then(firstRow)).n),1);
  await assert.rejects(()=>jobAction(ok[0].value.job.id,"resume"),e=>e.status===409);
  await assert.rejects(()=>jobAction("no-such-job","pause"),e=>e.status===404);
- await db.run("UPDATE modeljobs SET state='cancelled' WHERE id=?",[ok[0].value.job.id]);
+ await db.query("UPDATE modeljobs SET state='cancelled' WHERE id=$1",[ok[0].value.job.id]);
 });
 
 test("P0 Test All server rejects missing or invalid hard billing guards",async()=>{
@@ -193,6 +194,6 @@ test("P0 paid dispatch ledger respects request cap and USD estimate under concur
  assert.equal(third.ok,false);
  assert.match(third.reason,/request limit/);
  const db=await modelDb();
- assert.equal(Number((await db.get("SELECT COUNT(*) AS n FROM modeljobdispatches WHERE jobid=?",[job.id])).n),2);
- await db.run("UPDATE modeljobs SET state='completed' WHERE id=?",[job.id]);
+ assert.equal(Number((await db.query("SELECT COUNT(*) AS n FROM modeljobdispatches WHERE jobid=$1",[job.id]).then(firstRow)).n),2);
+ await db.query("UPDATE modeljobs SET state='completed' WHERE id=$1",[job.id]);
 });

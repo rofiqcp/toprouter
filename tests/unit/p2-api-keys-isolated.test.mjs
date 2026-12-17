@@ -1,3 +1,4 @@
+import { firstRow } from "../../src/lib/db/queryResults.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -7,20 +8,19 @@ import { createHash } from "node:crypto";
 
 const directory = mkdtempSync(join(tmpdir(), "toprouter-p2-key-"));
 process.env.DATA_DIR=directory;
-process.env.POSTGRES_ENABLED="false";
-delete process.env.DATABASE_URL;
+if(!process.env.DATABASE_URL || !new URL(process.env.DATABASE_URL).pathname.endsWith("_test") || !/search_path=tr_test_/.test(new URL(process.env.DATABASE_URL).searchParams.get("options")||"")) throw Error("Isolated PostgreSQL test schema required");
 
-const [{ getAdapter }, keys] = await Promise.all([
+const [{ getDatabase }, keys] = await Promise.all([
   import("../../src/lib/db/driver.js"),
   import("../../src/lib/db/repos/apiKeysRepo.js"),
 ]);
 try {
   test("new key uses 256-bit secret, DB contains only a digest/sentinel", async()=>{
-    const db=await getAdapter();
+    const db=await getDatabase();
     const created=await keys.createApiKey("P2 test","machine-1");
     assert.match(created.key,/^sk-tr-[A-Za-z0-9_-]{43}$/);
     assert.equal(await keys.validateStaticApiKey(created.key),true);
-    const stored=await db.get("SELECT key,keyHash,keyLast4 FROM apiKeys WHERE id=?",[created.id]);
+    const stored=await db.query("SELECT key,keyHash,keyLast4 FROM apikeys WHERE id=$1",[created.id]).then(firstRow);
     assert.notEqual(stored.key,created.key);
     assert.equal(stored.key,"hash:"+stored.keyHash);
     assert.equal(stored.keyHash,createHash("sha256").update(created.key).digest("hex"));
@@ -42,11 +42,27 @@ try {
     assert.equal(await keys.deleteApiKey(created.id),true);
     assert.equal(await keys.validateStaticApiKey(rotated.key),false);
   });
+  test("key policy, expiry and fingerprint survive export/import and rotation", async()=>{
+    const { exportDb, importDb } = await import("../../src/lib/db/index.js");
+    const policy = {restricted:true,allow:["model:openai/gpt-test","combo:TEST"],expiresAt:null};
+    const created = await keys.createApiKey("Policy","machine-1",policy);
+    assert.deepEqual((await keys.findStaticApiKey(created.key)).policy,policy);
+    const snapshot=await exportDb();
+    assert.equal(snapshot.apiKeys.find(k=>k.id===created.id).keyHash,createHash("sha256").update(created.key).digest("hex"));
+    await importDb(snapshot);
+    assert.equal(await keys.validateStaticApiKey(created.key),true);
+    assert.deepEqual((await keys.findStaticApiKey(created.key)).policy,policy);
+    const rotated=await keys.rotateApiKey(created.id);
+    assert.deepEqual(rotated.policy,policy);
+    await keys.updateApiKey(created.id,{policy:{...policy,expiresAt:"2000-01-01T00:00:00.000Z"}});
+    assert.equal(await keys.validateStaticApiKey(rotated.key),false);
+    await keys.deleteApiKey(created.id);
+  });
   test("migrated legacy API key stays valid until deliberately rotated",async()=>{
-    const db=await getAdapter();
+    const db=await getDatabase();
     const old="sk-legacy-test-credential-high-entropy";
     const digest=createHash("sha256").update(old).digest("hex");
-    await db.run("INSERT INTO apiKeys(id,key,keyHash,keyLast4,name,machineId,isActive,createdAt) VALUES(?,?,?,?,?,?,?,?)",
+    await db.query("INSERT INTO apikeys(id,key,keyHash,keyLast4,name,machineId,isActive,createdAt) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
       ["legacy-key",old,digest,old.slice(-4),"Legacy Key","test-machine",1,new Date().toISOString()]);
     const data=await keys.getApiKeyById("legacy-key");
     assert.equal(data.key,old);

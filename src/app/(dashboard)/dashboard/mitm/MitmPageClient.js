@@ -1,5 +1,6 @@
 "use client";
 
+import { fetchDashboardSettings } from "@/shared/utils/fetchDashboardSettings";
 import { useState, useEffect } from "react";
 import { MITM_TOOLS } from "@/shared/constants/cliTools";
 import { getModelsByProviderId } from "@/shared/constants/models";
@@ -53,9 +54,8 @@ export default function MitmPageClient() {
 
   const fetchCloudSettings = async () => {
     try {
-      const res = await fetch("/api/settings");
-      if (res.ok) {
-        const data = await res.json();
+      const data = await fetchDashboardSettings();
+      if (data) {
         setCloudEnabled(data.cloudEnabled || false);
       }
     } catch { /* ignore */ }

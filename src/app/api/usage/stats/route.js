@@ -7,7 +7,7 @@ export const dynamic = "force-dynamic";
 
 // In-memory cache (per server instance) so thousands of dashboard users don't
 // all hit Postgres at once. 60s TTL is plenty for usage analytics.
-const STATS_CACHE_TTL_MS = 60 * 1000;
+const STATS_CACHE_TTL_MS = 5 * 1000;
 const statsCache = new Map();
 
 export async function GET(request) {
@@ -21,7 +21,7 @@ export async function GET(request) {
 
     const now = Date.now();
     const cached = statsCache.get(period);
-    if (cached && now - cached.ts < STATS_CACHE_TTL_MS) {
+    if (searchParams.get("fresh") !== "1" && cached && now - cached.ts < STATS_CACHE_TTL_MS) {
       return NextResponse.json(cached.data);
     }
 

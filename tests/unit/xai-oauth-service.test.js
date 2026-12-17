@@ -1,9 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 describe("xai/oauth service", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.resetModules();
     vi.restoreAllMocks();
+    await import("../../src/lib/oauth/providers.js");
     vi.stubGlobal("fetch", vi.fn());
   });
 

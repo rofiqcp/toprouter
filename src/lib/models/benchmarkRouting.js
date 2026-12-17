@@ -1,3 +1,4 @@
+import { firstRow, resultRows } from "../db/queryResults.js";
 import {createHash,randomUUID} from "node:crypto";
 import {benchmarkDb} from "./benchmarkRepo.js";
 import {BENCH_VERSION} from "./benchmarkMetrics.js";
@@ -18,8 +19,8 @@ export async function recommendBenchmarked(models,{profile="streaming",minSample
  const cacheKey=list.join("\0")+"|"+profile,now=Date.now(),hit=cache.get(cacheKey);
  if(hit&&now-hit.at<CACHE_MS)return hit.value;
  const db=await benchmarkDb();
- const result=await db.all("SELECT modelid,summary,version FROM modelbenchmarkaggregates WHERE profile=? AND version=? AND modelid IN ("+list.map(()=>"?").join(",")+")",
- [profile,BENCH_VERSION,...list]);
+ const result=await db.query("SELECT modelid,summary,version FROM modelbenchmarkaggregates WHERE profile=$1 AND version=$2 AND modelid=ANY($3::text[])",
+ [profile,BENCH_VERSION,list]).then(resultRows);
  const byId=new Map(result.map(x=>{
   let parsed;try{parsed=typeof x.summary==="string"?JSON.parse(x.summary):x.summary}catch{parsed=null}
   return [x.modelid,parsed]
@@ -60,7 +61,7 @@ async function canaryDb(){
    "CREATE TABLE IF NOT EXISTS benchmarkcanaryevents(id TEXT PRIMARY KEY,variant TEXT NOT NULL,httpstatus INTEGER NOT NULL,headerms REAL NOT NULL,createdms TEXT NOT NULL)",
    "CREATE INDEX IF NOT EXISTS bce_created ON benchmarkcanaryevents(createdms)",
    "CREATE TABLE IF NOT EXISTS benchmarkcanaryguard(id TEXT PRIMARY KEY,halteduntilms TEXT NOT NULL,reason TEXT NOT NULL,updatedat TEXT NOT NULL)"
-  ])await db.exec(sql);
+  ])await db.query(sql);
   return db;
  })().catch(e=>{guardInit=null;throw e});
  return guardInit;
@@ -85,26 +86,26 @@ export function evaluateCanarySafety(events){
 }
 export async function mayUseBenchmarkCanary(){
  const db=await canaryDb();
- const row=await db.get("SELECT halteduntilms FROM benchmarkcanaryguard WHERE id='global'");
+ const row=await db.query("SELECT halteduntilms FROM benchmarkcanaryguard WHERE id='global'").then(firstRow);
  return !row||Number(row.halteduntilms)<Date.now();
 }
 export async function recordBenchmarkCanarySignal({variant,httpStatus,headerMs}){
  if(!["canary","baseline"].includes(variant))return;
  const db=await canaryDb(),t=Date.now();
- await db.run("INSERT INTO benchmarkcanaryevents(id,variant,httpstatus,headerms,createdms) VALUES(?,?,?,?,?)",
+ await db.query("INSERT INTO benchmarkcanaryevents(id,variant,httpstatus,headerms,createdms) VALUES($1,$2,$3,$4,$5)",
   [randomUUID(),variant,Number(httpStatus)||0,Number.isFinite(headerMs)?headerMs:0,String(t)]);
- const events=await db.all("SELECT variant,httpstatus,headerms,createdms FROM benchmarkcanaryevents WHERE createdms>=? ORDER BY createdms DESC LIMIT 200",
-  [String(t-15*60_000)]);
+ const events=await db.query("SELECT variant,httpstatus,headerms,createdms FROM benchmarkcanaryevents WHERE createdms>=$1 ORDER BY createdms DESC LIMIT 200",
+  [String(t-15*60_000)]).then(resultRows);
  const rule=evaluateCanarySafety(events);
  if(rule.stop){
   // On every backend replica, mayUseBenchmarkCanary consults this durable latch.
-  await db.run("INSERT INTO benchmarkcanaryguard(id,halteduntilms,reason,updatedat) VALUES('global',?,?,?) ON CONFLICT(id) DO UPDATE SET halteduntilms=excluded.halteduntilms,reason=excluded.reason,updatedat=excluded.updatedat",
+  await db.query("INSERT INTO benchmarkcanaryguard(id,halteduntilms,reason,updatedat) VALUES('global',$1,$2,$3) ON CONFLICT(id) DO UPDATE SET halteduntilms=excluded.halteduntilms,reason=excluded.reason,updatedat=excluded.updatedat",
    [String(Number.MAX_SAFE_INTEGER),rule.reason,new Date(t).toISOString()]);
  }
  return rule;
 }
 export async function readBenchmarkCanaryGuard(){
  const db=await canaryDb();
- const row=await db.get("SELECT * FROM benchmarkcanaryguard WHERE id='global'");
+ const row=await db.query("SELECT * FROM benchmarkcanaryguard WHERE id='global'").then(firstRow);
  return {suspended:!!row&&Number(row.halteduntilms)>Date.now(),untilMs:Number(row?.halteduntilms||0),reason:row?.reason||null};
 }

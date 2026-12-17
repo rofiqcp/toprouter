@@ -1,7 +1,6 @@
 export default {
   id: "mistral",
   priority: 80,
-  hasFree: true,
   alias: "mistral",
   display: {
     name: "Mistral",

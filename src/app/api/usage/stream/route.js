@@ -1,79 +1,36 @@
-import { getUsageStats, statsEmitter, getActiveRequests } from "@/lib/usageDb";
-
+// Stream live usage events from the process which actually handles AI traffic.
+// The authenticated dashboard stays on Next.js; this private source is loopback-only.
 export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
 
-export async function GET() {
-  const encoder = new TextEncoder();
-  const state = { closed: false, keepalive: null, send: null, sendPending: null, cachedStats: null };
+export async function GET(request) {
+  const port = Number(process.env.BACKEND_PORT || 3030);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    return new Response("Invalid backend configuration", { status: 503 });
+  }
 
-  const stream = new ReadableStream({
-    async start(controller) {
-      // Full stats refresh (heavy) + immediate lightweight push
-      state.send = async () => {
-        if (state.closed) return;
-        try {
-          // Push lightweight update immediately so UI reflects changes fast
-          if (state.cachedStats) {
-            const { activeRequests, recentRequests, errorProvider } = await getActiveRequests();
-            const quickStats = { ...state.cachedStats, activeRequests, recentRequests, errorProvider };
-            controller.enqueue(encoder.encode(`data: ${JSON.stringify(quickStats)}\n\n`));
-          }
-          // Then do full recalc and update cache
-          const stats = await getUsageStats();
-          state.cachedStats = stats;
-          controller.enqueue(encoder.encode(`data: ${JSON.stringify(stats)}\n\n`));
-        } catch {
-          state.closed = true;
-          statsEmitter.off("update", state.send);
-          statsEmitter.off("pending", state.sendPending);
-          clearInterval(state.keepalive);
-        }
-      };
+  try {
+    const upstream = await fetch(`http://127.0.0.1:${port}/internal/usage/stream`, {
+      cache: "no-store",
+      headers: { Accept: "text/event-stream" },
+      signal: request.signal,
+    });
+    if (!upstream.ok || !upstream.body) {
+      await upstream.body?.cancel();
+      return new Response("Usage activity stream unavailable", { status: 503 });
+    }
 
-      // Lightweight push: only refresh activeRequests + recentRequests on pending changes
-      state.sendPending = async () => {
-        if (state.closed || !state.cachedStats) return;
-        try {
-          const { activeRequests, recentRequests, errorProvider } = await getActiveRequests();
-          const stats = { ...state.cachedStats, activeRequests, recentRequests, errorProvider };
-          controller.enqueue(encoder.encode(`data: ${JSON.stringify(stats)}\n\n`));
-        } catch {
-          state.closed = true;
-          statsEmitter.off("update", state.send);
-          statsEmitter.off("pending", state.sendPending);
-          clearInterval(state.keepalive);
-        }
-      };
-
-      await state.send();
-
-      statsEmitter.on("update", state.send);
-      statsEmitter.on("pending", state.sendPending);
-
-      state.keepalive = setInterval(() => {
-        if (state.closed) { clearInterval(state.keepalive); return; }
-        try {
-          controller.enqueue(encoder.encode(": ping\n\n"));
-        } catch {
-          state.closed = true;
-          clearInterval(state.keepalive);
-        }
-      }, 25000);
-    },
-
-    cancel() {
-      state.closed = true;
-      statsEmitter.off("update", state.send);
-      statsEmitter.off("pending", state.sendPending);
-      clearInterval(state.keepalive);
-    },
-  });
-
-  return new Response(stream, {
-    headers: {
-      "Content-Type": "text/event-stream",
-      "Cache-Control": "no-cache",
-      Connection: "keep-alive",
-    },
-  });
+    return new Response(upstream.body, {
+      headers: {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache, no-transform",
+        "X-Accel-Buffering": "no",
+        Connection: "keep-alive",
+      },
+    });
+  } catch (error) {
+    // EventSource automatically reconnects when backend restarts.
+    console.error("[usage-stream] Backend feed unavailable:", error.message);
+    return new Response("Usage activity stream unavailable", { status: 503 });
+  }
 }

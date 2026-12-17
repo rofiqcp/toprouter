@@ -1,3 +1,4 @@
+import { firstRow, resultRows } from "../src/lib/db/queryResults.js";
 // TopRouter durable sequential model worker. Run as a single separate PM2 process:
 // node --import ./src/backend/register.mjs scripts/model-worker.mjs
 import { randomUUID } from "node:crypto";
@@ -5,14 +6,17 @@ import { SignJWT } from "jose";
 import { getProviderConnections } from "../src/lib/db/repos/connectionsRepo.js";
 import { inferCatalogModelKind } from "../src/shared/utils/modelTestResult.js";
 import { modelDb,saveCatalogBatch,saveCatalogTest,deleteCatalog } from "../src/lib/models/modelControl.js";
+import {uniqueCatalogQuery,resolveCatalogSelection} from "../src/lib/models/catalogIdentity.js";
 import { acquireJob,heartbeat,updateJob,saveJobItem,saveImportResult,nextJobItem,finishJobItem,createJob,reserveTestDispatch } from "../src/lib/models/modelJobs.js";
 import {getPricingForModel} from "../src/lib/db/repos/pricingRepo.js";
 import {claimDueMaintenance,retryFailedMaintenanceClaim} from "../src/lib/models/modelMaintenance.js";
 import {createHash} from "node:crypto";
 import {BENCH_PROFILES} from "../src/lib/models/benchmarkMetrics.js";
+import {SUITE_TASKS,SUITE_VERSION} from "../src/lib/models/benchmarkSuite.js";
 import {QUALITY_TASKS,QUALITY_SUITE_VERSION} from "../src/lib/models/benchmarkQuality.js";
 import {createBenchmarkRun,recordBenchmarkSample,recordBenchmarkBatch,readRunSamples,summarizeRun,benchmarkDb} from "../src/lib/models/benchmarkRepo.js";
 
+import {runAcademicModel} from "../src/lib/models/academicRunner.js";
 const workerId="model-worker-"+randomUUID();
 const BASE=process.env.TOPROUTER_WORKER_BASE_URL||"http://127.0.0.1:20128";
 if(!/^http:\/\/(?:127\.0\.0\.1|localhost):\d{2,5}$/.test(BASE)) {
@@ -34,6 +38,36 @@ async function local(path,method="GET",payload=null){
  if(!response.ok)throw Error("Local gateway "+path.split("?")[0]+" HTTP "+response.status);
  return data;
 }
+// Synchronize routable aliases advertised by the gateway, not merely models
+// imported from individual provider accounts. Preserve all existing catalog state.
+async function syncGatewayCatalog(){
+ const response=await fetch(BASE+"/v1/models",{signal:AbortSignal.timeout(20000),cache:"no-store"});
+ if(!response.ok)throw Error("Gateway catalog HTTP "+response.status);
+ const data=await response.json(),items=Array.isArray(data.data)?data.data:[];
+ if(!items.length)throw Error("Empty gateway catalog");
+ const db=await modelDb(),known=new Set((await db.query("SELECT id FROM modelcatalog").then(resultRows)).map(x=>x.id));
+ const rows=new Map();
+ for(const item of items){
+  const id=String(item.id||""),sep=id.indexOf("/");
+  if(sep<1||sep>100||id.length>300||id.length-sep-1>240||item.owned_by==="combo")continue;
+  const provider=id.slice(0,sep).toLowerCase(),model=id.slice(sep+1);
+  const key=provider+"/"+model;
+  if(known.has(key)||rows.has(key))continue;
+  const cap=item.capabilities||{};
+  // The gateway can advertise default chat capabilities even for embedding
+  // models. Exclude recognizable non-chat families; do not infer availability.
+  if(inferCatalogModelKind(item)!=="llm"||cap.imageOutput||cap.audioOutput||
+   /(?:^|[\/._-])(?:embed(?:ding|dings)?|rerank(?:er)?|whisper|tts|stt|text-to-image|image-gen|video-gen|content-safety)(?:$|[\/._:-])/i.test(model))continue;
+  rows.set(key,[key,provider,model,"llm",String(item.name||model).slice(0,250),"gateway",new Date().toISOString()]);
+ }
+ const values=[...rows.values()];
+ for(let i=0;i<values.length;i+=60){
+  const chunk=values.slice(i,i+60);
+  await db.query("INSERT INTO modelcatalog(id,provider,model,kind,name,source,enabled,lastseen) VALUES "+
+    chunk.map((_,i)=>"("+Array.from({length:6},(_,j)=>"$"+(i*7+j+1)).join(",")+",1,$"+(i*7+7)+")").join(",")+" ON CONFLICT(id) DO NOTHING",chunk.flat());
+ }
+ console.log("[model-worker] Gateway catalog",items.length,"advertised,",values.length,"new chat candidates");
+}
 async function initialize(job){
  if(job.total>0)return;
  const options=job.options||{},limit=options.maxModels||1000,db=await modelDb();
@@ -45,14 +79,15 @@ async function initialize(job){
    // deduplicates the resulting provider/model catalog.
    list.push({id:c.id,provider:c.provider,connectionid:c.id});
   }
- } else if(job.type==="test-all"||job.type==="benchmark-all"){
-  const selected=job.type==="benchmark-all"?(job.options.modelIds||[]):[];
+ } else if(job.type==="test-all"||job.type==="benchmark-all"||job.type==="academic-benchmark"){
+  const selected=["benchmark-all","academic-benchmark"].includes(job.type)?(job.options.modelIds||[]):[];
   if(selected.length){
-   list=await db.all("SELECT id AS modelid,provider FROM modelcatalog WHERE enabled=1 AND kind='llm' AND id IN ("+selected.map(()=>"?").join(",")+")",[...selected]);
+   list=(await resolveCatalogSelection(db,selected)).filter(row=>row.enabled===1&&row.kind==="llm").map(row=>({modelid:row.id,provider:row.provider}));
    if(list.length!==selected.length)throw Error("Selected benchmark model missing, disabled or not text/LLM");
-   list.sort((a,b)=>selected.indexOf(a.modelid)-selected.indexOf(b.modelid));
+   // Selection resolver preserves the original requested order.
   }else{
-   list=await db.all("SELECT id AS modelid,provider FROM modelcatalog WHERE enabled=1 AND kind='llm' ORDER BY provider,model LIMIT ?",[limit]);
+   const projection=await uniqueCatalogQuery();
+   list=await db.query(projection.sql+"SELECT id AS modelid,provider FROM unique_catalog WHERE enabled=1 AND kind='llm' ORDER BY provider,model,id LIMIT $4",[...projection.params,Math.trunc(limit)]).then(resultRows);
   }
  } else {
   list=[{id:job.type,provider:"catalog"}];
@@ -89,18 +124,19 @@ async function processItem(job,item){
   await saveImportResult(item.id,job.id,count,/static|falling back/i.test(data.warning||"")?"fallback":"live");
   return {ok:count>0,count,error:count?"":"Provider returned an empty model catalog"};
  }
+ if(job.type==="academic-benchmark")return runAcademicModel(job,item,workerId);
  if(job.type==="benchmark-all"){
   const {profile,repeats,maxOutputTokens,maxEstimatedUsd}=job.options;
   const selected=BENCH_PROFILES[profile];
   const runId=await createBenchmarkRun({jobId:job.id,modelId:item.modelid,
     profile,repeats,maxOutputTokens,
     promptHash:createHash("sha256").update(profile==="quality"?
-      QUALITY_SUITE_VERSION+":"+QUALITY_TASKS.map(x=>x.prompt).join("|"):selected.prompt).digest("hex"),
+      QUALITY_SUITE_VERSION+":"+QUALITY_TASKS.map(x=>x.prompt).join("|"):profile==="suite"?SUITE_VERSION+":"+SUITE_TASKS.map(x=>x.prompt).join("|"):selected.prompt).digest("hex"),
     concurrency:profile==="stability"?(job.options.concurrency||1):1,
     seed:job.options.seed,protocol:job.options.protocol||"chat"});
   const existing=await readRunSamples(runId);
   const db=await benchmarkDb();
-  const jobSpend=async()=>db.get("SELECT COALESCE(SUM(estimatedcostusd),0) AS spent,COUNT(*) AS attempts,COUNT(estimatedcostusd) AS priced FROM modelbenchmarksamples WHERE runid LIKE ?",[job.id+":%"]);
+  const jobSpend=async()=>db.query("SELECT COALESCE(SUM(estimatedcostusd),0) AS spent,COUNT(*) AS attempts,COUNT(estimatedcostusd) AS priced FROM modelbenchmarksamples WHERE runid LIKE $1",[job.id+":%"]).then(firstRow);
   // Stop before dispatch if *estimated* spent across every model in this job
   // meets the approved ceiling. Unknown usage/pricing cannot guarantee USD.
   const parallel=profile==="stability"?(job.options.concurrency||1):1;
@@ -122,7 +158,7 @@ async function processItem(job,item){
     let result;
     try{result=await local("/api/benchmark/probe","POST",{
        model:item.modelid,profile,maxOutputTokens,protocol:job.options.protocol||"chat",
-       caseId:profile==="quality"?(number+(job.options.seed||0))%QUALITY_TASKS.length:undefined
+       caseId:profile==="quality"?(number+(job.options.seed||0))%QUALITY_TASKS.length:profile==="suite"?number%SUITE_TASKS.length:undefined
      });}
     catch(error){result={ok:false,status:0,stream:selected.stream,errorCategory:"probe-transport",error:String(error.message||error).slice(0,120)};}
     await recordBenchmarkSample({runId,modelId:item.modelid,profile,index:number,result});
@@ -176,7 +212,7 @@ async function execute(job){
    // catalog UPSERT preserves manual activation and previous test results.
    // Never perform this replay for paid Test All.
    const db=await modelDb();
-   await db.run("UPDATE modeljobitems SET state='queued',updatedat=? WHERE jobid=? AND state='running'",
+   await db.query("UPDATE modeljobitems SET state='queued',updatedat=$1 WHERE jobid=$2 AND state='running'",
     [new Date().toISOString(),job.id]);
   }
   while(true){
@@ -189,7 +225,7 @@ async function execute(job){
    // Each item starts in 'running' before network I/O. If the worker dies after
    // dispatching paid inference, we will not silently repeat a billed request.
    const db=await modelDb();
-   await db.run("UPDATE modeljobitems SET state='running',updatedat=? WHERE id=? AND state='queued'",
+   await db.query("UPDATE modeljobitems SET state='running',updatedat=$1 WHERE id=$2 AND state='queued'",
     [new Date().toISOString(),item.id]);
    let result;
    const attemptStarted=Date.now();
@@ -211,29 +247,30 @@ async function execute(job){
     // Paused work becomes queued, but readRunSamples skips completed paid calls
     // after Resume. Cancelled work stays stopped; it is never re-enqueued.
     if(result.operation==="pausing"){
-     await db.run("UPDATE modeljobitems SET state='queued',updatedat=? WHERE id=?",
+     await db.query("UPDATE modeljobitems SET state='queued',updatedat=$1 WHERE id=$2",
       [new Date().toISOString(),item.id]);
      await updateJob(job.id,workerId,{state:"paused"});
     }else if(result.operation==="cancelling"){
-     await db.run("UPDATE modeljobitems SET state='failed',error='Cancelled by operator',updatedat=? WHERE id=?",
+     await db.query("UPDATE modeljobitems SET state='failed',error='Cancelled by operator',updatedat=$1 WHERE id=$2",
       [new Date().toISOString(),item.id]);
      await updateJob(job.id,workerId,{state:"cancelled"});
     }
     return;
    }
    await finishJobItem(item.id,result);
-   const totals=await db.get("SELECT COUNT(*) AS total,SUM(CASE WHEN state='success' THEN 1 ELSE 0 END) AS passed,SUM(CASE WHEN state='failed' THEN 1 ELSE 0 END) AS failed,SUM(CASE WHEN state='skipped' THEN 1 ELSE 0 END) AS skipped FROM modeljobitems WHERE jobid=?",[job.id]);
+   const totals=await db.query("SELECT COUNT(*) AS total,SUM(CASE WHEN state='success' THEN 1 ELSE 0 END) AS passed,SUM(CASE WHEN state='failed' THEN 1 ELSE 0 END) AS failed,SUM(CASE WHEN state='skipped' THEN 1 ELSE 0 END) AS skipped FROM modeljobitems WHERE jobid=$1",[job.id]).then(firstRow);
    await updateJob(job.id,workerId,{completed:Number(totals.passed||0)+Number(totals.failed||0)+Number(totals.skipped||0),
     passed:Number(totals.passed||0),failed:Number(totals.failed||0),skipped:Number(totals.skipped||0)});
    await sleep(job.type==="test-all"?500:200);
   }
   const db=await modelDb();
-  const remaining=await db.get("SELECT COUNT(*) AS total FROM modeljobitems WHERE jobid=? AND state='running'",[job.id]);
+  const remaining=await db.query("SELECT COUNT(*) AS total FROM modeljobitems WHERE jobid=$1 AND state='running'",[job.id]).then(firstRow);
   // A dispatched call interrupted by a crash is uncertain, not re-tried.
   if(Number(remaining.total)>0) {
-   await db.run("UPDATE modeljobitems SET state='failed',error='Interrupted while in flight; manual retry required',updatedat=? WHERE jobid=? AND state='running'",[new Date().toISOString(),job.id]);
+   await db.query("UPDATE modeljobitems SET state='failed',error='Interrupted while in flight; manual retry required',updatedat=$1 WHERE jobid=$2 AND state='running'",[new Date().toISOString(),job.id]);
   }
-  const counts=await db.get("SELECT COUNT(*) AS total,SUM(CASE WHEN state='success' THEN 1 ELSE 0 END) AS passed,SUM(CASE WHEN state='failed' THEN 1 ELSE 0 END) AS failed,SUM(CASE WHEN state='skipped' THEN 1 ELSE 0 END) AS skipped FROM modeljobitems WHERE jobid=?",[job.id]);
+  if(job.type==="import-all")await syncGatewayCatalog().catch(e=>console.warn("[model-worker] Gateway catalog refresh:",String(e.message).slice(0,120)));
+  const counts=await db.query("SELECT COUNT(*) AS total,SUM(CASE WHEN state='success' THEN 1 ELSE 0 END) AS passed,SUM(CASE WHEN state='failed' THEN 1 ELSE 0 END) AS failed,SUM(CASE WHEN state='skipped' THEN 1 ELSE 0 END) AS skipped FROM modeljobitems WHERE jobid=$1",[job.id]).then(firstRow);
   await updateJob(job.id,workerId,{state:Number(counts.failed||0)||Number(counts.skipped||0)?"completed_with_errors":"completed",
    total:Number(counts.total||0),completed:Number(counts.total||0),
    passed:Number(counts.passed||0),failed:Number(counts.failed||0),skipped:Number(counts.skipped||0)});
@@ -245,6 +282,7 @@ async function execute(job){
 async function main(){
  console.log("[model-worker] Starting",workerId.slice(0,21));
  await modelDb();
+ await syncGatewayCatalog().catch(e=>console.warn("[model-worker] Gateway catalog refresh:",String(e.message).slice(0,120)));
  let nextScheduleCheck=0;
  while(true){
   try{

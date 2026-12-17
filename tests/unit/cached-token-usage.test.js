@@ -126,6 +126,14 @@ describe("calculateCostFromTokens (canonical inclusive convention)", () => {
     expect(cost).toBeCloseTo(expected, 12);
   });
 
+  it("respects explicitly zero-priced cached and cache-creation tokens", () => {
+    const result = calculateCostFromTokens(
+      { prompt_tokens: 100, completion_tokens: 0, cached_tokens: 40, cache_creation_input_tokens: 30 },
+      { input: 3, output: 15, cached: 0, cache_creation: 0 }
+    );
+    expect(result).toBeCloseTo(30 * 3 / 1_000_000, 12);
+  });
+
   it("matches plain input pricing when no cache present", () => {
     const cost = calculateCostFromTokens({ prompt_tokens: 100, completion_tokens: 50 }, pricing);
     expect(cost).toBeCloseTo((100 * 3 + 50 * 15) / 1_000_000, 12);

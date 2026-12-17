@@ -1,5 +1,6 @@
 import {checkContract} from "./benchmarkConformance.js";
 import {evaluateQuality,qualityTask} from "./benchmarkQuality.js";
+import {suiteTask} from "./benchmarkSuite.js";
 import {BENCH_PROFILES} from "./benchmarkMetrics.js";
 // No prompts, responses, credentials or raw SSE bytes are persisted.
 const safeNum=x=>x!==null&&x!==undefined&&Number.isFinite(Number(x))&&Number(x)>=0?Number(x):null;
@@ -15,7 +16,7 @@ export async function probeBenchmark({model,profile="streaming",maxOutputTokens=
  if(profile==="tool"&&protocol!=="chat")throw Error("Tool conformance requires chat protocol");
  if(!/^http:\/\/(?:127\.0\.0\.1|localhost):\d{2,5}$/.test(baseUrl))throw Error("Benchmark target must be local gateway");
  const cfg=BENCH_PROFILES[profile],stream=cfg.stream,limit=Math.max(16,Math.min(256,Number(maxOutputTokens)||cfg.maxOutputTokens));
- const scenario=profile==="quality"?qualityTask(caseId):null;
+ const scenario=profile==="quality"?qualityTask(caseId):profile==="suite"?suiteTask(caseId):null;
  const prompt=scenario?.prompt||cfg.prompt;
  const toolDef={type:"function",function:{name:"add",description:"Add exactly two integer values",
   parameters:{type:"object",properties:{a:{type:"integer"},b:{type:"integer"}},required:["a","b"],additionalProperties:false}}};
@@ -126,7 +127,7 @@ export async function probeBenchmark({model,profile="streaming",maxOutputTokens=
    Math.round(1e8*(inputTokens*Number(price.input)+outputTokens*Number(price.output))/1e6)/1e8:null;
   return {...base,ok,status:response.status,e2eMs,ttftMs,tpotMs,outputTps,
    inputTokens,outputTokens,estimatedCostUsd,
-   qualityPass:profile==="tool"?ok:ok&&profile==="quality"?evaluateQuality(output,caseId):null,
+   qualityPass:profile==="tool"?ok:profile==="quality"?ok&&evaluateQuality(output,caseId):profile==="suite"?ok&&scenario.check(output):null,
    itlChunkP50Ms:chunkIntervals.length?[...chunkIntervals].sort((a,b)=>a-b)[Math.floor((chunkIntervals.length-1)*.5)]:null,
    chunkCount:contentChunks,tokenSource,
    errorCategory:ok?null:error?"upstream-stream-or-payload-error":"empty-output"};

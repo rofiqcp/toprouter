@@ -1,27 +1,10 @@
 "use client";
 
 import { useEffect } from "react";
-import { usePathname } from "next/navigation";
-import { initRuntimeI18n, reloadTranslations } from "./runtime";
+import { initRuntimeI18n } from "./runtime";
 
 export function RuntimeI18nProvider({ children }) {
-  const pathname = usePathname();
-
-  useEffect(() => {
-    initRuntimeI18n();
-  }, []);
-
-  // Re-process DOM when route changes
-  useEffect(() => {
-    if (pathname) {
-      // Double RAF to ensure React has committed changes to DOM
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
-          reloadTranslations();
-        });
-      });
-    }
-  }, [pathname]);
-
+  // Runtime observes inserted nodes; LanguageSwitcher reloads explicitly on locale change.
+  useEffect(() => { void initRuntimeI18n(); }, []);
   return <>{children}</>;
 }

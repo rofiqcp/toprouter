@@ -13,7 +13,8 @@ function createRedisConfig() {
     // Connection optimization
     family: 4,
     connectTimeout: 10000,
-    lazyConnect: true,
+    // Rate limiting checks readiness before issuing commands; connect on creation.
+    lazyConnect: false,
     
     // Command settings
     commandTimeout: parseInt(process.env.REDIS_COMMAND_TIMEOUT || '5000', 10),
@@ -27,16 +28,11 @@ function createRedisConfig() {
     enableOfflineQueue: true,
     maxLoadingTimeout: 5000,
     
-    // Exponential backoff retry strategy (100ms, 200ms, 500ms, 1000ms, max 3 retries)
+    // Keep reconnecting after outages; individual requests retain their retry and command deadlines.
     retryStrategy(times) {
-      const maxRetries = parseInt(process.env.REDIS_MAX_RETRIES || '3', 10);
-      if (times > maxRetries) return null;
-      
-      const delays = [100, 200, 500, 1000];
-      const delay = delays[Math.min(times - 1, delays.length - 1)];
-      return delay;
+      return Math.min(100 * 2 ** Math.min(times - 1, 6), 5000) + Math.floor(Math.random() * 200);
     },
-    
+
     reconnectOnError(err) {
       const targetErrors = ['READONLY', 'ECONNRESET', 'ETIMEDOUT', 'ENOTFOUND', 'ENETUNREACH'];
       return targetErrors.some(targetError => err.message.includes(targetError));

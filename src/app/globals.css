@@ -1,5 +1,5 @@
 /* source() sets scan base to src/ for both webpack + Turbopack; auto-detection still skips binaries + gitignore */
-@import "tailwindcss" source("../../");
+@import "tailwindcss" source("../");
 
 @custom-variant dark (&:where(.dark, .dark *));
 
@@ -601,4 +601,14 @@ button:disabled,
   border: none;
   border-top: 1px solid var(--color-border);
   margin: 1.5rem 0;
+}
+
+@supports (content-visibility: auto) {
+  .combo-row { content-visibility: auto; contain-intrinsic-size: auto 168px; }
+  .model-group { content-visibility: auto; contain-intrinsic-size: auto 220px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .slide-in-right, .slide-in-top, .fade-in, .animate-pulse, .animate-border-glow,
+  .animate-pulse-glow { animation: none; }
+  aside *, header * { transition-duration: 0s !important; }
 }

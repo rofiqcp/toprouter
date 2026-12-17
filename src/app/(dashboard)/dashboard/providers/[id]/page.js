@@ -1,5 +1,6 @@
 "use client";
 
+import { fetchDashboardSettings } from "@/shared/utils/fetchDashboardSettings";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
@@ -13,9 +14,12 @@ import { useCopyToClipboard } from "@/shared/hooks/useCopyToClipboard";
 import { useModelCaps } from "@/shared/hooks/useModelCaps";
 import { translate } from "@/i18n/runtime";
 import { fetchSuggestedModels } from "@/shared/utils/providerModelsFetcher";
+import { reportedTokenLimits } from "open-sse/providers/tokenLimits.js";
 import { getProviderCustomModelRows } from "@/shared/utils/providerCustomModels";
 import { clearModelTestState, inferCatalogModelKind, loadModelTestState, normalizeModelTestResult, saveModelTestState, sortModelIdsByTestResult } from "@/shared/utils/modelTestResult";
 import ModelRow from "./ModelRow";
+import { connectionTestOutcome } from "@/shared/utils/providerTestOutcome";
+import CustomConfigCard from "./CustomConfigCard";
 import PassthroughModelsSection from "./PassthroughModelsSection";
 import CompatibleModelsSection from "./CompatibleModelsSection";
 import ConnectionRow from "./ConnectionRow";
@@ -24,6 +28,9 @@ import EditCompatibleNodeModal from "./EditCompatibleNodeModal";
 import AddCustomModelModal from "./AddCustomModelModal";
 import BulkImportCodexModal from "./BulkImportCodexModal";
 import BulkImportGrokCliModal from "./BulkImportGrokCliModal";
+import QwenOAuthModal from "@/shared/components/QwenOAuthModal";
+import CodebuddyOAuthModal from "@/shared/components/CodebuddyOAuthModal";
+import { matchesProviderConnection } from "../utils";
 
 const ONE_BY_ONE_DELAY_MS = 1000;
 
@@ -46,6 +53,7 @@ export default function ProviderDetailPage() {
   const [providerNode, setProviderNode] = useState(null);
   const [proxyPools, setProxyPools] = useState([]);
   const [showOAuthModal, setShowOAuthModal] = useState(false);
+  const [connectionsLoadError, setConnectionsLoadError] = useState("");
   const [showXiaomiMimoModal, setShowXiaomiMimoModal] = useState(false);
   const [showIFlowCookieModal, setShowIFlowCookieModal] = useState(false);
   const [showAddApiKeyModal, setShowAddApiKeyModal] = useState(false);
@@ -80,7 +88,6 @@ export default function ProviderDetailPage() {
   const [liveModels, setLiveModels] = useState([]);
   // Live-catalog fetch warning/error (surfaced for zed only; cursor behavior unchanged).
   const [liveModelsError, setLiveModelsError] = useState(null);
-  const [openCodeStatus, setOpenCodeStatus] = useState(null);
   const [kiloFreeModels, setKiloFreeModels] = useState([]);
   const [disabledModelIds, setDisabledModelIds] = useState([]);
   const [confirmState, setConfirmState] = useState(null);
@@ -90,6 +97,7 @@ export default function ProviderDetailPage() {
   const [oneByOneCurrentConnectionId, setOneByOneCurrentConnectionId] = useState(null);
   const [oneByOneResults, setOneByOneResults] = useState({});
   const [oneByOneSummary, setOneByOneSummary] = useState(null);
+  const qwenOAuthPopupRef = useRef(null);
   const stopOneByOneRef = useRef(false);
   const { copied, copy } = useCopyToClipboard();
 
@@ -100,6 +108,20 @@ export default function ProviderDetailPage() {
   };
 
   const triggerOAuthConnection = () => {
+    if (providerId === "qwen-cli") {
+      try {
+        const popup = window.open("about:blank", "qwen_subscription_oauth", "popup,width=540,height=700");
+        if (popup) {
+          popup.document.title = "Qwen Account Authorization";
+          popup.document.body.textContent = "Opening Qwen authorization…";
+        }
+        qwenOAuthPopupRef.current = popup;
+      } catch {
+        qwenOAuthPopupRef.current = null;
+      }
+      openOAuthConnection();
+      return;
+    }
     if (providerId === "antigravity" && typeof window !== "undefined") {
       const confirmed = window.localStorage.getItem(AG_RISK_STORAGE_KEY) === "true";
       if (!confirmed) {
@@ -190,29 +212,6 @@ export default function ProviderDetailPage() {
     return levels && levels.includes(thinkingMode) ? thinkingMode : null;
   };
   const providerStorageAlias = isCompatible ? providerId : providerAlias;
-
-  const refreshOpenCodeStatus = useCallback(async () => {
-    if (providerId !== "opencode") return null;
-    try {
-      const res = await fetch("/api/providers/opencode/status", { cache: "no-store" });
-      const data = await res.json();
-      if (data?.enabled !== undefined) {
-        setOpenCodeStatus(data);
-        return data;
-      }
-      setOpenCodeStatus({ enabled: true, connected: false, ready: false });
-    } catch {
-      setOpenCodeStatus({ enabled: true, connected: false, ready: false });
-    }
-    return null;
-  }, [providerId]);
-
-  useEffect(() => {
-    if (providerId !== "opencode") return undefined;
-    refreshOpenCodeStatus();
-    const interval = setInterval(refreshOpenCodeStatus, 60_000);
-    return () => clearInterval(interval);
-  }, [providerId, refreshOpenCodeStatus]);
 
   // Union of levels across this provider's reasoning models — drives the level picker options.
   // Include custom models too (e.g. manually added gpt-5.6-sol → max).
@@ -368,25 +367,37 @@ export default function ProviderDetailPage() {
       .catch(() => {});
   }, [providerId]);
 
+  const latestLoad = useRef(0);
   const fetchConnections = useCallback(async () => {
+    const generation = ++latestLoad.current;
     try {
       const [connectionsRes, nodesRes, proxyPoolsRes, settingsRes] = await Promise.all([
-        fetch("/api/providers", { cache: "no-store" }),
-        fetch("/api/provider-nodes", { cache: "no-store" }),
-        fetch("/api/proxy-pools?isActive=true", { cache: "no-store" }),
-        fetch("/api/settings", { cache: "no-store" }),
+        fetch("/api/providers", { cache: "no-store", signal:AbortSignal.timeout(10000) }),
+        fetch("/api/provider-nodes", { cache: "no-store", signal:AbortSignal.timeout(10000) }).catch(() => null),
+        fetch("/api/proxy-pools?isActive=true", { cache: "no-store", signal:AbortSignal.timeout(10000) }).catch(() => null),
+        fetchDashboardSettings().catch(() => null),
       ]);
-      const connectionsData = await connectionsRes.json();
-      const nodesData = await nodesRes.json();
-      const proxyPoolsData = await proxyPoolsRes.json();
-      const settingsData = settingsRes.ok ? await settingsRes.json() : {};
-      if (connectionsRes.ok) {
-        const filtered = (connectionsData.connections || []).filter(c => c.provider === providerId);
-        setConnections(filtered);
+      if (!connectionsRes.ok) {
+        throw new Error(connectionsRes.status === 401
+          ? "Dashboard session expired. Please sign in again."
+          : "Failed to load connections (HTTP " + connectionsRes.status + ").");
       }
-      if (proxyPoolsRes.ok) {
+      const connectionsData = await connectionsRes.json();
+      if (!Array.isArray(connectionsData?.connections)) {
+        throw new Error("Invalid response from provider connections API.");
+      }
+      const nodesData = nodesRes?.ok ? await nodesRes.json().catch(() => ({})) : {};
+      const proxyPoolsData = proxyPoolsRes?.ok ? await proxyPoolsRes.json().catch(() => ({})) : {};
+      if (generation !== latestLoad.current) return false;
+      const settingsData = settingsRes || {};
+      const matching = connectionsData.connections.filter(c => matchesProviderConnection(providerId, c));
+      if (providerId === "codebuddy") matching.sort((a, b) => a.provider.localeCompare(b.provider) || (a.priority || 0) - (b.priority || 0));
+      setConnections(matching);
+      setConnectionsLoadError("");
+      if (proxyPoolsRes?.ok) {
         setProxyPools(proxyPoolsData.proxyPools || []);
       }
+      if (settingsRes) {
       // Load per-provider strategy override
       const override = (settingsData.providerStrategies || {})[providerId] || {};
       setProviderStrategy(override.fallbackStrategy || null);
@@ -397,7 +408,8 @@ export default function ProviderDetailPage() {
       const autoPingSettingsKey = AUTO_PING_SETTINGS_KEYS[providerId];
       const apCfg = autoPingSettingsKey ? settingsData[autoPingSettingsKey] || {} : {};
       setAutoPing({ enabled: apCfg.enabled === true, connections: apCfg.connections || {} });
-      if (nodesRes.ok) {
+      }
+      if (nodesRes?.ok) {
         let node = (nodesData.nodes || []).find((entry) => entry.id === providerId) || null;
 
         // Newly created compatible nodes can be briefly unavailable on one worker.
@@ -405,7 +417,7 @@ export default function ProviderDetailPage() {
         if (!node && isCompatible) {
           for (let attempt = 0; attempt < 3; attempt += 1) {
             await new Promise((resolve) => setTimeout(resolve, 150));
-            const retryRes = await fetch("/api/provider-nodes", { cache: "no-store" });
+            const retryRes = await fetch("/api/provider-nodes", { cache: "no-store", signal:AbortSignal.timeout(10000) });
             if (!retryRes.ok) continue;
             const retryData = await retryRes.json();
             node = (retryData.nodes || []).find((entry) => entry.id === providerId) || null;
@@ -413,12 +425,16 @@ export default function ProviderDetailPage() {
           }
         }
 
-        setProviderNode(node);
+        if (generation === latestLoad.current) setProviderNode(node);
       }
+      return true;
     } catch (error) {
-      console.log("Error fetching connections:", error);
+      if (generation !== latestLoad.current) return false;
+      console.error("Error fetching connections:", error);
+      setConnectionsLoadError(error?.message || "Unable to load provider connections.");
+      return false;
     } finally {
-      setLoading(false);
+      if (generation === latestLoad.current) setLoading(false);
     }
   }, [providerId, isCompatible]);
 
@@ -447,7 +463,9 @@ export default function ProviderDetailPage() {
       const current = settingsData.providerStrategies || {};
 
       // Build override: null strategy means remove override, use global
-      const override = {};
+      const override = { ...(current[providerId] || {}) };
+      delete override.fallbackStrategy;
+      delete override.stickyRoundRobinLimit;
       if (strategy) override.fallbackStrategy = strategy;
       if (strategy === "round-robin" && stickyLimit !== "") {
         override.stickyRoundRobinLimit = Number(stickyLimit) || 3;
@@ -621,12 +639,19 @@ export default function ProviderDetailPage() {
     }
   };
 
-  const handleAddCustomModel = async (modelId, type = "llm", providerAliasOverride = providerStorageAlias, caps) => {
+  const handleAddCustomModel = async (modelId, type = "llm", providerAliasOverride = providerStorageAlias, caps, transport = null, tokenLimits) => {
     try {
       const res = await fetch("/api/models/custom", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ providerAlias: providerAliasOverride, id: modelId, type, ...(caps ? { caps } : {}) }),
+        body: JSON.stringify({
+          providerAlias: providerAliasOverride,
+          id: modelId,
+          type,
+          ...(caps ? { caps } : {}),
+          ...(transport ? { transport } : {}),
+          ...(tokenLimits !== undefined ? { tokenLimits } : {}),
+        }),
       });
       if (res.ok) {
         await fetchCustomModels();
@@ -639,6 +664,17 @@ export default function ProviderDetailPage() {
       console.log("Error adding custom model:", error);
     }
   };
+
+  const saveModelTokenLimits = async (id, tokenLimits) => {
+    const res = await fetch("/api/models/custom", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ providerAlias: providerStorageAlias, id, type: "llm", tokenLimits }),
+    });
+    if (!res.ok) throw new Error((await res.json()).error || "Failed to save limits");
+    await fetchCustomModels();
+    window.dispatchEvent(new CustomEvent("customModelChanged"));
+  };
+  const getStoredTokenLimits = id => customModels.find(m => m.providerAlias === providerStorageAlias && m.id === id && (m.kind || m.type || "llm") === "llm")?.tokenLimits || null;
 
   const handleDeleteCustomModel = async (modelId, type = "llm", providerAliasOverride = providerStorageAlias) => {
     try {
@@ -667,6 +703,7 @@ export default function ProviderDetailPage() {
         id: rawId,
         name: modelObject.display_name || modelObject.displayName || modelObject.name || rawId,
         type: "llm",
+        reportedTokenLimits: reportedTokenLimits(modelObject),
       });
     }
     if (normalized.length === 0) {
@@ -700,10 +737,11 @@ export default function ProviderDetailPage() {
     setOneByOneStopping(false);
     setOneByOneCurrentConnectionId(null);
     setOneByOneResults(queuedState);
-    setOneByOneSummary({ total: connections.length, completed: 0, passed: 0, failed: 0, stopped: false });
+    setOneByOneSummary({ total: connections.length, completed: 0, passed: 0, failed: 0, blocked: 0, stopped: false });
 
     let passed = 0;
     let failed = 0;
+    let blocked = 0;
 
     try {
       for (let index = 0; index < connections.length; index += 1) {
@@ -713,6 +751,7 @@ export default function ProviderDetailPage() {
             completed: index,
             passed,
             failed,
+            blocked,
             stopped: true,
           });
           break;
@@ -728,21 +767,11 @@ export default function ProviderDetailPage() {
         try {
           const res = await fetch(`/api/providers/${connection.id}/test`, { method: "POST" });
           const data = await res.json();
-          const valid = !!data.valid;
-
-          if (valid) {
-            passed += 1;
-          } else {
-            failed += 1;
-          }
-
-          setOneByOneResults((prev) => ({
-            ...prev,
-            [connection.id]: {
-              state: valid ? "success" : "failed",
-              error: valid ? null : (data.error || null),
-            },
-          }));
+          const outcome = connectionTestOutcome(data, res.ok);
+          if (outcome.state === "success") passed += 1;
+          else if (outcome.state === "blocked") blocked += 1;
+          else failed += 1;
+          setOneByOneResults(prev => ({...prev,[connection.id]:outcome}));
         } catch (error) {
           failed += 1;
           setOneByOneResults((prev) => ({
@@ -759,6 +788,7 @@ export default function ProviderDetailPage() {
           completed: index + 1,
           passed,
           failed,
+          blocked,
           stopped: false,
         });
 
@@ -825,6 +855,10 @@ export default function ProviderDetailPage() {
   };
 
   const handleOAuthSuccess = () => {
+    if (["qwen-cli", "codebuddy"].includes(providerId) && qwenOAuthPopupRef.current && !qwenOAuthPopupRef.current.closed) {
+      qwenOAuthPopupRef.current.close();
+      qwenOAuthPopupRef.current = null;
+    }
     fetchConnections();
     setShowOAuthModal(false);
   };
@@ -895,6 +929,9 @@ export default function ProviderDetailPage() {
   };
 
   const handleSwapPriority = async (index1, index2) => {
+    if (!connections[index1] || !connections[index2] || connections[index1].provider !== connections[index2].provider) return;
+    const priority1 = providerId === "codebuddy" ? connections[index1].priority : index1;
+    const priority2 = providerId === "codebuddy" ? connections[index2].priority : index2;
     // Optimistic update state
     const newConnections = [...connections];
     [newConnections[index1], newConnections[index2]] = [newConnections[index2], newConnections[index1]];
@@ -905,12 +942,12 @@ export default function ProviderDetailPage() {
         fetch(`/api/providers/${newConnections[index1].id}`, {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ priority: index1 }),
+          body: JSON.stringify({ priority: priority1 }),
         }),
         fetch(`/api/providers/${newConnections[index2].id}`, {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ priority: index2 }),
+          body: JSON.stringify({ priority: priority2 }),
         }),
       ]);
     } catch (error) {
@@ -1031,12 +1068,17 @@ export default function ProviderDetailPage() {
               />
             </div>
             <div className="flex-1 min-w-0">
+              {providerId === "codebuddy" && (
+                <div className="pt-2 pl-3 text-xs text-text-muted">
+                  {conn.provider === "codebuddy-cn" ? "China · Legacy (cbcn/)" : conn.provider === "codebuddy-intl" ? "International · Legacy (cbai/)" : conn.providerSpecificData?.region === "intl" ? "International · CLI" : "China · CLI"}
+                </div>
+              )}
               <ConnectionRow
                 connection={conn}
                 proxyPools={proxyPools}
                 isOAuth={isOAuth}
-                isFirst={index === 0}
-                isLast={index === connections.length - 1}
+                isFirst={index === 0 || connections[index - 1]?.provider !== conn.provider}
+                isLast={index === connections.length - 1 || connections[index + 1]?.provider !== conn.provider}
                 onMoveUp={() => handleSwapPriority(index, index - 1)}
                 onMoveDown={() => handleSwapPriority(index, index + 1)}
                 onToggleActive={(isActive) => handleUpdateConnectionStatus(conn.id, isActive)}
@@ -1146,13 +1188,6 @@ export default function ProviderDetailPage() {
   };
 
   const handleTestModel = async (modelId) => {
-    if (providerId === "opencode" && (
-      openCodeStatus?.freeQuotaLimited ||
-      (openCodeStatus?.enabled && (!openCodeStatus.connected || !openCodeStatus.ready))
-    )) {
-      setModelsTestError("OpenCode V2 is unavailable or the account's Free quota is exhausted. No upstream test sent.");
-      return;
-    }
     if (
       modelTestHydratedProvider !== providerStorageAlias ||
       testingModelIds.has(modelId) ||
@@ -1238,10 +1273,12 @@ export default function ProviderDetailPage() {
     ];
   };
 
+  const modelConnections = providerId === "codebuddy" ? connections.filter(c => c.provider === "codebuddy") : connections;
+
   const handleImportAllAvailableModels = async () => {
-    if (importingAllModels) return;
+    if (importingAllModels || testingAllModels) return;
     const activeConnection =
-      connections.find((connection) => connection.isActive !== false) || connections[0];
+      modelConnections.find((connection) => connection.isActive !== false) || modelConnections[0];
     const catalogTargetId = activeConnection?.id || (isFreeNoAuth ? providerId : null);
     if (!catalogTargetId) {
       setModelBatchSummary({
@@ -1259,7 +1296,8 @@ export default function ProviderDetailPage() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed to fetch provider models");
 
-      const liveModels = Array.isArray(data.models) ? data.models : [];
+      if (!Array.isArray(data.models) || data.models.length === 0) throw Error(data.warning || "Provider returned no models; existing models were not changed.");
+      const liveModels = data.models;
       const builtInIds = new Set(getBuiltInLlmModels().map((model) => model.id));
       const existingCustomIds = new Set(getAvailableCustomRows().map((model) => model.id));
       const toImport = [];
@@ -1280,17 +1318,17 @@ export default function ProviderDetailPage() {
       }
 
       const result = await handleImportCustomModelsBulk(toImport, providerStorageAlias);
+      const restored = new Set(disabledModelIds.filter(id => builtInIds.has(id))).size;
       if (disabledModelIds.length > 0) {
-        await fetch(`/api/models/disabled?providerAlias=${encodeURIComponent(providerStorageAlias)}`, {
-          method: "DELETE",
-        });
+        const restore = await fetch(`/api/models/disabled?providerAlias=${encodeURIComponent(providerStorageAlias)}`, { method: "DELETE" });
+        if (!restore.ok) throw Error("Catalog imported, but disabled models could not be restored.");
         await fetchDisabledModels();
       }
       setModelBatchSummary({
         type: "import",
         total: liveModels.length,
-        imported: result.added || 0,
-        skipped: liveModels.length - (result.added || 0),
+        imported: (result.added || 0) + restored,
+        skipped: Math.max(0, liveModels.length - (result.added || 0) - restored),
         warning: data.warning || "",
       });
     } catch (error) {
@@ -1307,18 +1345,8 @@ export default function ProviderDetailPage() {
     ) return;
     const available = getActiveAvailableModels();
     if (available.length === 0) return;
-    if (providerId === "opencode") {
-      const status = await refreshOpenCodeStatus();
-      if (!status?.enabled || !status.connected || !status.ready || status.freeQuotaLimited) {
-        setModelsTestError(status?.freeQuotaLimited
-          ? "OpenCode Free quota is exhausted. No models were tested; see the quota reset estimate above."
-          : "OpenCode V2 native bridge is not ready. No models were tested.");
-        return;
-      }
-    }
-
     const hasConnection =
-      connections.some((connection) => connection.isActive !== false) || connections.length > 0;
+      modelConnections.some((connection) => connection.isActive !== false) || modelConnections.length > 0;
     if (!hasConnection && !isFreeNoAuth) {
       setModelBatchSummary({
         type: "error",
@@ -1331,7 +1359,7 @@ export default function ProviderDetailPage() {
     const ids = available.map((model) => model.id);
     let passed = 0;
     let tested = 0;
-    let stoppedByRateLimit = false;
+    let blocked = 0;
     setTestingAllModels(true);
     setModelsTestError("");
     setModelBatchSummary(null);
@@ -1345,10 +1373,9 @@ export default function ProviderDetailPage() {
 
         const result = await testOneAvailableModel(model.id);
         results[model.id] = result;
-        const locallyPaused = result.classification === "LOCAL_COOLDOWN";
-        if (!locallyPaused) tested += 1;
+        tested += 1;
         if (result.ok) passed += 1;
-        if (providerId === "opencode" && (result.status === 429 || locallyPaused)) stoppedByRateLimit = true;
+        else if (result.classification === "POLICY_BLOCKED") blocked += 1;
         setModelTestResults({ ...results });
 
         const completed = index + 1;
@@ -1357,7 +1384,8 @@ export default function ProviderDetailPage() {
           total: available.length,
           completed: tested,
           passed,
-          failed: tested - passed,
+          failed: tested - passed - blocked,
+          blocked,
           testedAt: new Date().toISOString(),
         };
         const checkpointSaved = await saveModelTestState(
@@ -1371,22 +1399,24 @@ export default function ProviderDetailPage() {
             `Test progress ${completed}/${available.length} could not be saved to database.`,
           );
         }
-        // The upstream has limited the free lane. Never burn the remaining probes.
-        if (stoppedByRateLimit) break;
+        // An upstream limit on one model must not block another model.
+        if (providerId === "opencode" && index + 1 < available.length) {
+          await new Promise((resolve) => setTimeout(resolve, 800));
+        }
       }
 
       const sortedOrder = sortModelIdsByTestResult(ids, results);
       setModelSortOrder(sortedOrder);
 
       const total = available.length;
-      const failed = tested - passed;
+      const failed = tested - passed - blocked;
       const finalSummary = {
         type: "test",
         total,
         completed: tested,
         passed,
         failed,
-        stoppedByRateLimit,
+        blocked,
         testedAt: new Date().toISOString(),
       };
       const saved = await saveModelTestState(
@@ -1397,8 +1427,7 @@ export default function ProviderDetailPage() {
       );
       setModelBatchSummary(finalSummary);
       if (!saved) setModelsTestError("Detection finished, but results could not be saved to database.");
-      else if (stoppedByRateLimit) setModelsTestError(`OpenCode Free testing paused after ${tested} actual test(s); ${total - tested} model(s) were not sent upstream.`);
-      else if (failed > 0) setModelsTestError(`${failed} of ${tested} tested models failed the test.`);
+      else if (failed > 0 || blocked > 0) setModelsTestError(`${failed} failed; ${blocked} blocked by policy. Blocked tests did not reach the provider.`);
     } catch (error) {
       setModelBatchSummary({ type: "error", text: error.message || "Test All failed" });
       setModelsTestError(error.message || "Test All failed");
@@ -1480,6 +1509,9 @@ export default function ProviderDetailPage() {
           onSetAlias={handleSetAlias}
           onDeleteAlias={handleDeleteAlias}
           onAddCustomModel={(modelId) => handleAddCustomModel(modelId, "llm", providerStorageAlias)}
+          onSaveTokenLimits={saveModelTokenLimits}
+          getStoredTokenLimits={getStoredTokenLimits}
+          getCaps={getCaps}
           onImportModels={(incomingModels) => handleImportCustomModelsBulk(incomingModels, providerStorageAlias)}
           onDeleteCustomModel={(modelId) => handleDeleteCustomModel(modelId, "llm", providerStorageAlias)}
           onDeleteAllModels={handleDeleteAllAvailableModels}
@@ -1518,9 +1550,7 @@ export default function ProviderDetailPage() {
               testResult={modelTestResults[row.id]}
               onTest={
                 modelTestHydratedProvider === providerStorageAlias &&
-                (connections.length > 0 || isFreeNoAuth) &&
-                !(providerId === "opencode" &&
-                  (!openCodeStatus?.connected || !openCodeStatus?.ready || openCodeStatus?.freeQuotaLimited))
+                (modelConnections.length > 0 || isFreeNoAuth)
                   ? () => handleTestModel(row.id)
                   : undefined
               }
@@ -1530,6 +1560,8 @@ export default function ProviderDetailPage() {
               onDisable={!isCustomRow ? () => handleDisableModel(row.id) : undefined}
               caps={getCaps(`${providerId}/${row.id}`)}
               thinkingSuffix={resolveThinkingSuffix(row.id)}
+              tokenLimits={getStoredTokenLimits(row.id)}
+              onSaveTokenLimits={limits => saveModelTokenLimits(row.id, limits)}
             />
           );
         })}
@@ -1681,11 +1713,7 @@ export default function ProviderDetailPage() {
             </div>
             <p className="text-text-muted">
               {providerId === "opencode"
-                ? (openCodeStatus?.connected && openCodeStatus?.ready
-                  ? "Official OpenCode V2 native service connected"
-                  : openCodeStatus?.enabled && !openCodeStatus?.connected
-                    ? "Official OpenCode V2 native service offline"
-                    : "Checking official OpenCode V2 connection…")
+                ? (models.length ? `${models.length} free models` : "Loading free models…")
                 : `${connections.length} connection${connections.length === 1 ? "" : "s"}`}
             </p>
           </div>
@@ -1778,33 +1806,7 @@ export default function ProviderDetailPage() {
       )}
 
       {/* Connections */}
-      {providerId === "opencode" ? (
-        <Card>
-          <div className="flex items-start gap-3">
-            <div className="flex size-10 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary">
-              <span className="material-symbols-outlined text-[20px]">terminal</span>
-            </div>
-            <div>
-              <h2 className="text-sm font-medium">Official OpenCode V2 local connection</h2>
-              <p className="mt-1 text-xs text-text-muted">
-                Authentication is managed by the OpenCode CLI on sirobo, not through
-                TopRouter API keys. A separate provider connection or proxy pool is
-                not required. This is a private localhost integration.
-              </p>
-              <p className="mt-2 text-xs font-medium">
-                {openCodeStatus?.connected && openCodeStatus?.ready
-                  ? "Local bridge connected"
-                  : openCodeStatus?.enabled && !openCodeStatus.connected
-                    ? "Local bridge unavailable"
-                    : "Checking local bridge…"}
-                {openCodeStatus?.freeQuotaLimited
-                  ? " · Free account quota exhausted"
-                  : ""}
-              </p>
-            </div>
-          </div>
-        </Card>
-      ) : isFreeNoAuth ? (
+      {providerId === "opencode" ? null : isFreeNoAuth ? (
         <NoAuthProxyCard providerId={providerId} />
       ) : (
         <Card>
@@ -1879,6 +1881,12 @@ export default function ProviderDetailPage() {
             </div>
           </div>
 
+          {connectionsLoadError && (
+            <div role="alert" className="mb-4 flex flex-wrap items-center gap-3 rounded-lg border border-red-500/30 px-3 py-2 text-sm text-red-600 dark:text-red-400">
+              <span>{connectionsLoadError}</span>
+              <Button size="sm" variant="secondary" icon="refresh" onClick={fetchConnections}>Retry</Button>
+            </div>
+          )}
           {connections.length === 0 ? (
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div className="flex items-center gap-3">
@@ -1886,7 +1894,7 @@ export default function ProviderDetailPage() {
                   <span className="material-symbols-outlined text-[18px]">{isOAuth ? "lock" : "key"}</span>
                 </div>
                 <div className="min-w-0">
-                  <p className="text-sm text-text-muted">No connections yet</p>
+                  <p className="text-sm text-text-muted">{connectionsLoadError ? "Connection list unavailable" : "No connections yet"}</p>
                   {hasDualAuthModes && (
                     <p className="text-xs text-text-muted">
                       Choose {oauthConnectionLabel} or {apiKeyConnectionLabel}.
@@ -1941,6 +1949,7 @@ export default function ProviderDetailPage() {
                     <span>Completed: {oneByOneSummary.completed}</span>
                     <span>Passed: {oneByOneSummary.passed}</span>
                     <span>Failed: {oneByOneSummary.failed}</span>
+                    {oneByOneSummary.blocked > 0 && <span>Blocked: {oneByOneSummary.blocked}</span>}
                     {oneByOneSummary.stopped && (
                       <span className="text-amber-600 dark:text-amber-400">Stopped</span>
                     )}
@@ -2039,44 +2048,9 @@ export default function ProviderDetailPage() {
         </Card>
       )}
 
+      <CustomConfigCard providerId={providerId} />
       {/* Models */}
       <Card>
-        {providerId === "opencode" && (
-          <div className="mb-3 text-xs text-amber-700 dark:text-amber-400">
-            <p>
-              OpenCode Free uses the signed-in official OpenCode V2 local service on sirobo.
-              LISTED means catalog entry, not a successful inference. The bridge supports
-              text chat only; model tools are disabled. All requests remain subject to
-              the upstream account's Free usage limits.
-            </p>
-            {openCodeStatus?.freeQuotaLimited ? (
-              <p className="mt-2 font-medium">
-                OpenCode Free account quota exhausted. Test requests are disabled without
-                contacting upstream.
-                {openCodeStatus.retryAt && (
-                  <> Estimated retry: {new Date(openCodeStatus.retryAt).toLocaleString("id-ID", {
-                    timeZone: "Asia/Jakarta", day: "numeric", month: "long", year: "numeric",
-                    hour: "2-digit", minute: "2-digit"
-                  })} WIB (not guaranteed).</>
-                )}
-              </p>
-            ) : openCodeStatus?.enabled && (!openCodeStatus.connected || !openCodeStatus.ready) ? (
-              <p className="mt-2 font-medium">Local OpenCode V2 bridge is offline. Model testing is unavailable.</p>
-            ) : openCodeStatus?.connected && openCodeStatus?.ready ? (
-              <p className="mt-2">OpenCode V2 service connected. Individual model inference has to be tested.</p>
-            ) : (
-              <p className="mt-2">Checking OpenCode V2 account and quota status…</p>
-            )}
-            <div className="mt-2 flex flex-wrap items-center gap-3">
-              <button type="button" onClick={refreshOpenCodeStatus}
-                className="underline" title="Recheck the official OpenCode local bridge status">
-                Refresh quota status
-              </button>
-              <a href="https://opencode.ai/docs/console/models/" target="_blank" rel="noreferrer"
-                className="underline">Official OpenCode free model policy</a>
-            </div>
-          </div>
-        )}
         <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-center gap-3">
             <h2 className="text-lg font-semibold">
@@ -2115,13 +2089,9 @@ export default function ProviderDetailPage() {
                   variant="secondary"
                   icon="science"
                   onClick={handleTestAllAvailableModels}
-                  disabled={activeModels.length === 0 || testingAllModels || importingAllModels ||
-                    (providerId === "opencode" && (!openCodeStatus?.connected ||
-                      !openCodeStatus?.ready || openCodeStatus?.freeQuotaLimited))}
+                  disabled={activeModels.length === 0 || testingAllModels || importingAllModels}
                   title={providerId === "opencode"
-                    ? (openCodeStatus?.freeQuotaLimited
-                      ? "Official OpenCode Free account quota exhausted; wait for its reset."
-                      : "Verify free models through the authenticated local OpenCode V2 bridge; stop on rate limit.")
+                    ? "Test each free model independently through OpenCode V2"
                     : "Test all active provider models"}
                 >
                   {testingAllModels
@@ -2146,28 +2116,23 @@ export default function ProviderDetailPage() {
             );
           })()}
         </div>
-        {modelBatchSummary &&
-         !(providerId === "opencode" && modelBatchSummary.type === "test" &&
-           (modelBatchSummary.total !== getActiveAvailableModels().length ||
-            (modelBatchSummary.completed === 0 && modelBatchSummary.stoppedByRateLimit))) && (
+        {modelBatchSummary && (
           <div className={`mb-3 rounded-lg border px-3 py-2 text-xs ${
             modelBatchSummary.type === "error"
               ? "border-red-500/30 bg-red-500/5 text-red-600 dark:text-red-400"
               : modelBatchSummary.type === "test-progress" ||
-                  (modelBatchSummary.type === "test" && modelBatchSummary.failed > 0)
+                  (modelBatchSummary.type === "test" && (modelBatchSummary.failed > 0 || modelBatchSummary.blocked > 0))
                 ? "border-amber-500/30 bg-amber-500/5 text-amber-700 dark:text-amber-400"
                 : "border-green-500/30 bg-green-500/5 text-green-600 dark:text-green-400"
           }`}>
             {modelBatchSummary.type === "import" && (
-              <>Imported {modelBatchSummary.imported} new model(s) from {modelBatchSummary.total} returned by /models. {modelBatchSummary.skipped} already existed or were skipped.{modelBatchSummary.warning ? ` ${modelBatchSummary.warning}` : ""}</>
+              <>Imported or restored {modelBatchSummary.imported} model(s) from {modelBatchSummary.total} returned by /models. {modelBatchSummary.skipped} already existed or were skipped.{modelBatchSummary.warning ? ` ${modelBatchSummary.warning}` : ""}</>
             )}
             {modelBatchSummary.type === "test" && (
-              <>{modelBatchSummary.stoppedByRateLimit
-                ? `Stopped after ${modelBatchSummary.completed}/${modelBatchSummary.total} upstream tests because OpenCode Free was previously rate-limited or a local cooldown is active. Untested models must not be shown as upstream failures.`
-                : `Tested ${modelBatchSummary.completed} models: ${modelBatchSummary.passed} passed, ${modelBatchSummary.failed} failed. Models sorted by fastest successful reply.`}</>
+              <>Tested {modelBatchSummary.completed} models: {modelBatchSummary.passed} passed, {modelBatchSummary.failed} failed{modelBatchSummary.blocked > 0 ? `, ${modelBatchSummary.blocked} blocked` : ""}. Models sorted by fastest successful reply.</>
             )}
             {modelBatchSummary.type === "test-progress" && (
-              <>Saved Test All checkpoint: {modelBatchSummary.completed}/{modelBatchSummary.total} completed, {modelBatchSummary.passed} passed, {modelBatchSummary.failed} failed. Completed model results were restored from the database.</>
+              <>Saved Test All checkpoint: {modelBatchSummary.completed}/{modelBatchSummary.total} completed, {modelBatchSummary.passed} passed, {modelBatchSummary.failed} failed{modelBatchSummary.blocked > 0 ? `, ${modelBatchSummary.blocked} blocked` : ""}. Completed model results were restored from the database.</>
             )}
             {modelBatchSummary.type === "delete" && (
               <>Removed {modelBatchSummary.total} model(s) from Available Models.</>
@@ -2213,7 +2178,28 @@ export default function ProviderDetailPage() {
       {bulkActionModal}
 
       {/* Modals */}
-      {providerId === "kiro" ? (
+      {providerId === "codebuddy" ? (
+        showOAuthModal && <CodebuddyOAuthModal
+          popupRef={qwenOAuthPopupRef}
+          onSuccess={handleOAuthSuccess}
+          onClose={() => {
+            if (qwenOAuthPopupRef.current && !qwenOAuthPopupRef.current.closed) qwenOAuthPopupRef.current.close();
+            qwenOAuthPopupRef.current = null;
+            setShowOAuthModal(false);
+          }}
+        />
+      ) : providerId === "qwen-cli" ? (
+        showOAuthModal && <QwenOAuthModal
+          isOpen={showOAuthModal}
+          popupRef={qwenOAuthPopupRef}
+          onSuccess={handleOAuthSuccess}
+          onClose={() => {
+            if (qwenOAuthPopupRef.current && !qwenOAuthPopupRef.current.closed) qwenOAuthPopupRef.current.close();
+            qwenOAuthPopupRef.current = null;
+            setShowOAuthModal(false);
+          }}
+        />
+      ) : providerId === "kiro" ? (
         <KiroOAuthWrapper
           isOpen={showOAuthModal}
           providerInfo={providerInfo}
@@ -2296,8 +2282,8 @@ export default function ProviderDetailPage() {
           isOpen={showAddCustomModel}
           providerAlias={providerStorageAlias}
           providerDisplayAlias={providerDisplayAlias}
-          onSave={async (modelId, caps) => {
-            await handleAddCustomModel(modelId, "llm", providerStorageAlias, caps);
+          onSave={async (modelId, type, caps, transport, tokenLimits) => {
+            await handleAddCustomModel(modelId, type, providerStorageAlias, caps, transport, tokenLimits);
             setShowAddCustomModel(false);
           }}
           onClose={() => setShowAddCustomModel(false)}

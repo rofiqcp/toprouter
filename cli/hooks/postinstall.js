@@ -1,17 +1,7 @@
 #!/usr/bin/env node
 
-// Postinstall: warm-up SQLite deps into ~/.toprouter/runtime so the first
-// `toprouter` start doesn't need network. Failure here is non-fatal —
-// cli.js will retry at runtime if anything is missing.
-const { ensureSqliteRuntime } = require("./sqliteRuntime");
+// Install optional desktop tray support. Gateway storage uses PostgreSQL.
 const { ensureTrayRuntime } = require("./trayRuntime");
-
-try {
-  ensureSqliteRuntime({ silent: false });
-  console.log("[toprouter] runtime SQLite deps ready");
-} catch (e) {
-  console.warn(`[toprouter] runtime warm-up skipped: ${e.message}`);
-}
 
 try {
   ensureTrayRuntime({ silent: false });

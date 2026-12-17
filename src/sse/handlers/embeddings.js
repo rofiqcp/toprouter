@@ -1,3 +1,5 @@
+import { withRequestAdmission } from "../services/requestAdmission.js";
+import { enforceKeyTarget } from "../services/keyPolicy.js";
 import {
   getProviderCredentials,
   markAccountUnavailable,
@@ -7,12 +9,22 @@ import {
 } from "../services/auth.js";
 import { getSettings } from "@/lib/localDb";
 import { getModelInfo } from "../services/model.js";
+import { getKeyAccessContext, enforceKeyAccessResolved } from "../services/keyAccess.js";
 import { handleEmbeddingsCore } from "open-sse/handlers/embeddingsCore.js";
 import { errorResponse, unavailableResponse } from "open-sse/utils/error.js";
 import { HTTP_STATUS } from "open-sse/config/runtimeConfig.js";
 import * as log from "../utils/logger.js";
 import { updateProviderCredentials, checkAndRefreshToken } from "../services/tokenRefresh.js";
 import { saveRequestUsage } from "@/lib/usageDb.js";
+
+function validEmbeddingInput(input) {
+  if (typeof input === "string") return input.length > 0;
+  if (!Array.isArray(input) || input.length === 0) return false;
+  const isToken = value => Number.isSafeInteger(value) && value >= 0;
+  const tokenList = values => Array.isArray(values) && values.length > 0 && values.every(isToken);
+  return input.every(value => typeof value === "string" && value.length > 0)
+    || input.every(isToken) || input.every(tokenList);
+}
 
 function exactEmbeddingUsage(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw) || raw.estimated === true) return null;
@@ -30,6 +42,10 @@ function exactEmbeddingUsage(raw) {
  * @param {Request} request
  */
 export async function handleEmbeddings(request) {
+  return withRequestAdmission(request, scoped=>handleEmbeddingsAdmitted(scoped));
+}
+
+async function handleEmbeddingsAdmitted(request) {
   let body;
   try {
     body = await request.json();
@@ -38,6 +54,9 @@ export async function handleEmbeddings(request) {
     return errorResponse(HTTP_STATUS.BAD_REQUEST, "Invalid JSON body");
   }
 
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return errorResponse(HTTP_STATUS.BAD_REQUEST, "Expected a JSON object");
+  }
   const url = new URL(request.url);
   const modelStr = body.model;
 
@@ -65,15 +84,18 @@ export async function handleEmbeddings(request) {
     }
   }
 
-  if (!modelStr) {
+  if (typeof modelStr !== "string" || !modelStr.trim()) {
     log.warn("EMBEDDINGS", "Missing model");
     return errorResponse(HTTP_STATUS.BAD_REQUEST, "Missing model");
   }
 
-  if (!body.input) {
-    log.warn("EMBEDDINGS", "Missing input");
-    return errorResponse(HTTP_STATUS.BAD_REQUEST, "Missing required field: input");
+  if (!validEmbeddingInput(body.input)) {
+    log.warn("EMBEDDINGS", "Missing or invalid input");
+    return errorResponse(HTTP_STATUS.BAD_REQUEST, "Missing or invalid required field: input");
   }
+
+  const policyError = await enforceKeyTarget(request, modelStr);
+  if (policyError) return policyError;
 
   const modelInfo = await getModelInfo(modelStr);
   if (!modelInfo.provider) {
@@ -82,6 +104,10 @@ export async function handleEmbeddings(request) {
   }
 
   const { provider, model } = modelInfo;
+
+  // Per-key access control: checked before any credential lookup.
+  const keyAccessDenied = await enforceKeyAccessResolved(await getKeyAccessContext(request), modelStr, provider, model);
+  if (keyAccessDenied) return keyAccessDenied;
 
   if (modelStr !== `${provider}/${model}`) {
     log.info("ROUTING", `${modelStr} → ${provider}/${model}`);

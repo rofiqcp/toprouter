@@ -3,8 +3,10 @@ import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
 import { testProxyUrl } from "@/lib/network/proxyTest";
 import { isOpenAICompatibleProvider, isAnthropicCompatibleProvider } from "@/shared/constants/providers";
 import { getDefaultModel } from "open-sse/config/providerModels.js";
+import { createNousApiKeyProbe, isNousApiKeyAccepted, getNousApiKeyValidationError } from "open-sse/services/nous.js";
 import { resolveOllamaLocalHost, PROVIDERS } from "open-sse/config/providers.js";
 import { CODEX_CLI_VERSION } from "open-sse/config/appConstants.js";
+import { isUnofficialAntigravityProxyEnabled } from "open-sse/providers/shared.js";
 import {
   refreshProviderCredentials,
   shouldRefreshCredentials,
@@ -93,6 +95,7 @@ const OAUTH_TEST_CONFIG = {
     authPrefix: "Bearer ",
   },
   "codebuddy-cn": { tokenExists: true },
+  "codebuddy-intl": { tokenExists: true },
   kimchi: {
     url: KIMCHI_CONFIG.validationUrl || "https://api.cast.ai/v1/llm/openai/supported-providers",
     method: "GET",
@@ -320,6 +323,27 @@ function isTokenExpired(connection) {
 }
 
 async function testOAuthConnection(connection, effectiveProxy = null) {
+  if (connection.provider === "codebuddy") {
+    try {
+      const { runCodebuddyCli } = await import("open-sse/executors/codebuddy-local.js");
+      await runCodebuddyCli({ accountId: connection.providerSpecificData?.codebuddyAccountId,
+        body: { messages: [{ role: "user", content: "Reply OK." }] } });
+      return { valid: true, error: null, refreshed: false };
+    } catch (error) { return { valid: false, error: error.message, refreshed: false }; }
+  }
+  if (connection.provider === "qwen-cli") {
+    const { getLocalQwenStatus, runQwenCli } = await import("open-sse/executors/qwen-cli.js");
+    const accountId = connection.providerSpecificData?.qwenAccountId || null;
+    const local = await getLocalQwenStatus({ accountId });
+    if (!local.ready) return { valid: false, error: "Qwen CLI subscription login is missing.", refreshed: false };
+    try {
+      const model = local.models.includes("qwen3.8-flash") ? "qwen3.8-flash" : local.models[0];
+      await runQwenCli({ model, accountId, body: { messages: [{ role: "user", content: "Reply OK." }] } });
+      return { valid: true, error: null, refreshed: false };
+    } catch (error) {
+      return { valid: false, error: error.message, refreshed: false };
+    }
+  }
   const config = OAUTH_TEST_CONFIG[connection.provider];
   if (!config) return { valid: false, error: "Provider test not supported", refreshed: false };
   if (!connection.accessToken) return { valid: false, error: "No access token", refreshed: false };
@@ -519,6 +543,13 @@ async function testApiKeyConnection(connection, effectiveProxy = null) {
 
   try {
     switch (connection.provider) {
+      case "nous": {
+        if (!connection.apiKey) return { valid: false, error: "Missing Nous inference API key" };
+        const probe = createNousApiKeyProbe(connection.apiKey);
+        const res = await fetchWithConnectionProxy(probe.url, { ...probe.options, signal: AbortSignal.timeout(8000) }, effectiveProxy);
+        const valid = isNousApiKeyAccepted(res.status);
+        return { valid, error: valid ? null : getNousApiKeyValidationError(res.status) };
+      }
       case "cloudflare-ai": {
         const psd = connection.providerSpecificData || {};
         const accountId = psd.accountId;
@@ -711,9 +742,8 @@ async function testApiKeyConnection(connection, effectiveProxy = null) {
         return { valid: res.ok, error: res.ok ? null : "Invalid API key" };
       }
       case "fal-ai": {
-        const res = await fetchWithConnectionProxy("https://api.fal.ai/v1/models?limit=1", { headers: { Authorization: `Key ${connection.apiKey}` } }, effectiveProxy);
-        const valid = res.status !== 401 && res.status !== 403;
-        return { valid, error: valid ? null : "Invalid API key" };
+        const res = await fetchWithConnectionProxy("https://api.fal.ai/v1/models?limit=1", { headers: { Authorization: `Key ${connection.apiKey}` }, signal: AbortSignal.timeout(8000) }, effectiveProxy);
+        return { valid: res.ok, error: res.ok ? null : ([401, 403].includes(res.status) ? "Invalid API key" : `Unable to verify API key (Fal returned ${res.status})`) };
       }
       case "chutes": {
         const res = await fetchWithConnectionProxy("https://llm.chutes.ai/v1/models", { headers: { Authorization: `Bearer ${connection.apiKey}` } }, effectiveProxy);
@@ -955,6 +985,9 @@ async function testApiKeyConnection(connection, effectiveProxy = null) {
 export async function testSingleConnection(id) {
   const connection = await getProviderConnectionById(id);
   if (!connection) return { valid: false, error: "Connection not found", latencyMs: 0, testedAt: new Date().toISOString() };
+  if (connection.provider === "antigravity" && !isUnofficialAntigravityProxyEnabled()) {
+    return { valid: false, blocked: true, classification: "POLICY_BLOCKED", error: "Consumer OAuth gateway testing is restricted; no upstream request was sent.", latencyMs: 0, testedAt: new Date().toISOString() };
+  }
 
   const effectiveProxy = await resolveConnectionProxyConfig(connection.providerSpecificData || {});
 
@@ -974,7 +1007,7 @@ export async function testSingleConnection(id) {
   const start = Date.now();
   let result;
 
-  if (connection.authType === "apikey" || connection.authType === "cookie") {
+  if (connection.authType === "apikey" || connection.authType === "cookie" || (connection.provider === "nous" && connection.apiKey)) {
     result = await testApiKeyConnection(connection, effectiveProxy);
   } else {
     result = await testOAuthConnection(connection, effectiveProxy);

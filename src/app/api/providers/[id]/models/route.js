@@ -1,3 +1,5 @@
+import { resolveCommandCodeModels } from "open-sse/services/commandcodeModels.js";
+import { NOUS_MODELS_URL, normalizeNousModels } from "open-sse/services/nous.js";
 import { NextResponse } from "next/server";
 import { getOpenCodeFreeCatalog } from "open-sse/services/opencodeFreeCatalog.js";
 import { getProviderConnectionById } from "@/models";
@@ -15,6 +17,8 @@ import { resolveCursorModels } from "open-sse/services/cursorModels.js";
 import { resolveZedModels } from "open-sse/shared/zedAuth.js";
 import { resolveClineModels, resolveClinepassModels } from "open-sse/services/clinepassModels.js";
 import { exchangeIbmCloudApiKey, resolveWatsonxBase } from "open-sse/executors/ibm-watsonx.js";
+import { ANTIGRAVITY_IDE_BASE_URL, ANTIGRAVITY_IDE_USER_AGENT, ANTIGRAVITY_IDE_VERSION, ANTIGRAVITY_OAUTH_CLIENT, isUnofficialAntigravityProxyEnabled } from "open-sse/providers/shared.js";
+import { proxyAwareFetch } from "open-sse/utils/proxyFetch.js";
 
 const GEMINI_CLI_MODELS_URL = "https://cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels";
 
@@ -131,6 +135,17 @@ const buildOAuthResolver = ({ refreshFn, fetchFn, parseFn, errorLabel }) => asyn
 
 // Provider models endpoints configuration
 const PROVIDER_MODELS_CONFIG = {
+  commandcode: {
+    customResolver: async (connection) => {
+      if (!connection.apiKey && !connection.accessToken) return {error:"No valid token found",status:401};
+      const proxy = await resolveConnectionProxyConfig(connection.providerSpecificData);
+      // Public catalog: never attach the saved account credential.
+      const result = await resolveCommandCodeModels((url,options) =>
+        proxyAwareFetch(url, {...options,signal:AbortSignal.timeout(10000)},proxy));
+      if (result?.models?.length) return result;
+      return {models:getStaticProviderModels("commandcode"),warning:"CommandCode returned no live models; using static catalog."};
+    }
+  },
   claude: {
     url: "https://api.anthropic.com/v1/models",
     method: "GET",
@@ -165,13 +180,49 @@ const PROVIDER_MODELS_CONFIG = {
     })
   },
   antigravity: {
-    url: "https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:models",
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    authHeader: "Authorization",
-    authPrefix: "Bearer ",
-    body: {},
-    parseResponse: (data) => data.models || []
+    customResolver: async (connection) => {
+      if (!isUnofficialAntigravityProxyEnabled()) {
+        return {
+          models: getStaticProviderModels("antigravity"),
+          warning: "Reference catalog only. Consumer Antigravity OAuth gateway requests are disabled to protect the Google account; use official Antigravity IDE or Google AI Studio / Gemini Enterprise API.",
+        };
+      }
+      const resolveLive = buildOAuthResolver({
+        refreshFn: (conn) => refreshGoogleToken(
+          conn.refreshToken,
+          ANTIGRAVITY_OAUTH_CLIENT.clientId,
+          ANTIGRAVITY_OAUTH_CLIENT.clientSecret,
+        ),
+        fetchFn: async (token, conn) => {
+          const project = conn.projectId || conn.providerSpecificData?.projectId;
+          const proxy = await resolveConnectionProxyConfig(conn.providerSpecificData || {});
+          return proxyAwareFetch(`${ANTIGRAVITY_IDE_BASE_URL}/v1internal:fetchAvailableModels`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "Authorization": `Bearer ${token}`,
+              "User-Agent": ANTIGRAVITY_IDE_USER_AGENT,
+            },
+            body: JSON.stringify(project ? { project } : {}),
+            signal: AbortSignal.timeout(12000),
+          }, {
+            connectionProxyEnabled: proxy.connectionProxyEnabled === true,
+            connectionProxyUrl: proxy.connectionProxyUrl || "",
+            connectionNoProxy: proxy.connectionNoProxy || "",
+            vercelRelayUrl: proxy.vercelRelayUrl || "",
+            strictProxy: proxy.strictProxy === true,
+          });
+        },
+        parseFn: parseGeminiCliModels,
+        errorLabel: "Failed to fetch Antigravity models",
+      });
+      const result = await resolveLive(connection);
+      if (result.error || result.models?.length) return result;
+      return {
+        models: getStaticProviderModels("antigravity"),
+        warning: `${result.warning || "Antigravity returned no live models."} Static catalog shown; model availability is not verified.`,
+      };
+    }
   },
   github: {
     url: "https://api.githubcopilot.com/models",
@@ -202,6 +253,10 @@ const PROVIDER_MODELS_CONFIG = {
   },
   openai: createOpenAIModelsConfig("https://api.openai.com/v1/models"),
   openrouter: createOpenAIModelsConfig("https://openrouter.ai/api/v1/models"),
+  nous: {
+    ...createOpenAIModelsConfig(NOUS_MODELS_URL),
+    parseResponse: data => normalizeNousModels(data).map(model => ({ ...model, id: `nous/${model.id}`, upstreamModelId: model.id })),
+  },
   anthropic: {
     url: "https://api.anthropic.com/v1/models",
     method: "GET",
@@ -276,6 +331,9 @@ const PROVIDER_MODELS_CONFIG = {
     parseResponse: (data) => parseOpenAIStyleModels(data)
       .filter((m) => m?.id && m.premium !== true && !m.required_plan),
   },
+  dahl: createOpenAIModelsConfig("https://inference.dahl.global/v1/models"),
+  atria: createOpenAIModelsConfig("https://api.atria-asi.ai/v1/models"),
+  bai: createOpenAIModelsConfig("https://api.b.ai/v1/models"),
   agnes: {
     ...createOpenAIModelsConfig("https://apihub.agnes-ai.com/v1/models"),
     parseResponse: (data) => {
@@ -598,7 +656,7 @@ export async function GET(request, { params }) {
     // OpenCode public catalog: do not fall back to deprecated static provider models.
     if (id === "opencode") {
       try {
-        const catalog = await getOpenCodeFreeCatalog();
+        const catalog = await getOpenCodeFreeCatalog({ force: true });
         return NextResponse.json({ provider: "opencode", connectionId: "virtual-opencode", ...catalog },
           { headers: { "Cache-Control": "private, no-store" } });
       } catch {
@@ -729,7 +787,7 @@ export async function GET(request, { params }) {
     }
 
     // Get auth token
-    const token = connection.providerSpecificData?.copilotToken || connection.accessToken || connection.apiKey;
+    const token = connection.provider === "nous" ? connection.apiKey : (connection.providerSpecificData?.copilotToken || connection.accessToken || connection.apiKey);
     const providerAllowsNoAuth = AI_PROVIDERS[connection.provider]?.noAuth === true;
     if (!token && !providerAllowsNoAuth) {
       return NextResponse.json({ error: "No valid token found" }, { status: 401 });

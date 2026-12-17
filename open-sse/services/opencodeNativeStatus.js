@@ -1,4 +1,4 @@
-// Read live quota information from the authenticated local OpenCode V2 bridge.
+// Read availability of the authenticated local OpenCode V2 bridge.
 // Never construct a network destination from user input.
 const DEFAULT_TIMEOUT_MS = 2200;
 export function nativeStatusBase(url = process.env.OPENCODE_LOCAL_BRIDGE_URL) {
@@ -14,7 +14,7 @@ export function nativeStatusBase(url = process.env.OPENCODE_LOCAL_BRIDGE_URL) {
 }
 export async function getOpenCodeNativeStatus(options = {}) {
   const base = nativeStatusBase(options.url);
-  if (!base) return { enabled: false, connected: false, freeQuotaLimited: false, retryAfterMs: 0, retryAt: null };
+  if (!base) return { enabled: false, connected: false, ready: false };
   const request = options.fetchImpl || fetch;
   try {
     const response = await request(base + "/healthz", {
@@ -23,17 +23,8 @@ export async function getOpenCodeNativeStatus(options = {}) {
     if (!response.ok) throw new Error("Local OpenCode bridge HTTP " + response.status);
     const data = await response.json();
     if (data?.bridge !== true || data?.version !== "v2") throw new Error("Unexpected OpenCode bridge identity");
-    const ms = Number(data.retryAfterMs);
-    const retryAfterMs = data.freeQuotaLimited === true && Number.isFinite(ms)
-      ? Math.max(0, Math.min(ms, 86400000)) : 0;
-    return {
-      enabled: true, connected: true, ready: data.officialOpenCodeReady === true,
-      freeQuotaLimited: data.freeQuotaLimited === true,
-      retryAfterMs,
-      retryAt: retryAfterMs > 0 ? new Date(Date.now() + retryAfterMs).toISOString() : null,
-    };
+    return { enabled: true, connected: true, ready: data.officialOpenCodeReady === true };
   } catch (err) {
-    return { enabled: true, connected: false, ready: false, freeQuotaLimited: false,
-      retryAfterMs: 0, retryAt: null, error: "Official OpenCode local service is not reachable" };
+    return { enabled: true, connected: false, ready: false, error: "Official OpenCode local service is not reachable" };
   }
 }

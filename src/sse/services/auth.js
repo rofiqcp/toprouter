@@ -1,9 +1,11 @@
+import { getProviderQuotaSnapshots } from "@/lib/db/repos/providerQuotaRepo.js";
+import { quotaWindowDecision } from "@/lib/quota/normalize.js";
 import { getProviderConnections, validateApiKey, updateProviderConnection, getSettings, getProxyPools } from "@/lib/localDb";
 import { resolveConnectionProxyConfig, pickProxyPoolId } from "@/lib/network/connectionProxy";
 import { formatRetryAfter, checkFallbackError, isModelLockActive, buildModelLockUpdate, getEarliestModelLockUntil } from "open-sse/services/accountFallback.js";
 import { MAX_RATE_LIMIT_COOLDOWN_MS } from "open-sse/config/errorConfig.js";
 import { resolveProviderId, AI_PROVIDERS } from "@/shared/constants/providers.js";
-import { getAntigravityQuotaCache } from "./antigravityQuota.js";
+import { getAntigravityQuotaCache, getAntigravityModelQuota } from "./antigravityQuota.js";
 import * as log from "../utils/logger.js";
 import { chooseRoutingAccount, warmHistoricalRoutingHealth } from "./intelligentRouting.js";
 
@@ -75,7 +77,18 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
       };
     }
 
-    const connections = noAuthConnections || await getProviderConnections({ provider: providerId, isActive: true });
+    let connections = noAuthConnections || await getProviderConnections({ provider: providerId, isActive: true });
+    if (connections.length === 0) {
+      const rawFb = AI_PROVIDERS[providerId]?.credentialFallback;
+      const fallbacks = Array.isArray(rawFb) ? rawFb : (typeof rawFb === "string" && rawFb ? [rawFb] : []);
+      for (const fbProvider of fallbacks) {
+        const fbConns = await getProviderConnections({ provider: fbProvider, isActive: true });
+        if (fbConns.length > 0) {
+          connections = fbConns;
+          break;
+        }
+      }
+    }
     log.debug("AUTH", `${provider} | total connections: ${connections.length}, excludeIds: ${excludeSet.size > 0 ? [...excludeSet].join(",") : "none"}, model: ${model || "any"}`);
 
     if (connections.length === 0) {
@@ -87,13 +100,31 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
     const isAntigravity = providerId === "antigravity";
     const antigravityQuotaCache = isAntigravity && model ? getAntigravityQuotaCache() : null;
 
+    const settings = await getSettings();
+    const quotaPolicy = settings.providerStrategies?.[providerId]?.quotaRouting;
+    const quotaNames = quotaPolicy?.enabled === true
+      ? [...(Array.isArray(quotaPolicy.windows)?quotaPolicy.windows:[]),
+          ...(Array.isArray(quotaPolicy.models?.[model])?quotaPolicy.models[model]:[])] : [];
+    const quotaDecisions = new Map();
+    if (quotaNames.length) {
+      try {
+        const snapshots = await getProviderQuotaSnapshots(connections.map(c=>c.id));
+        for(const c of connections) {
+          const snapshot=snapshots.get(c.id);
+          if(snapshot?.provider===providerId)quotaDecisions.set(c.id,quotaWindowDecision(snapshot,quotaNames));
+        }
+      } catch { log.warn("QUOTA","Cached quota unavailable; retaining existing account policy"); }
+    }
+
     // Filter out model-locked, excluded, and Antigravity quota-exhausted connections.
     const availableConnections = connections.filter(c => {
       if (excludeSet.has(c.id)) return false;
+      if (quotaDecisions.get(c.id)?.blocked) return false;
       if (isModelLockActive(c, model)) return false;
       // Antigravity: skip if live quota exhausted for this model
       if (isAntigravity && model && antigravityQuotaCache) {
-        const quota = antigravityQuotaCache.get(c.id)?.[model];
+        const connQuotas = antigravityQuotaCache.get(c.id);
+        const quota = getAntigravityModelQuota(connQuotas, model) || connQuotas?.[model];
         if (quota && quota.remainingPercentage <= 0 && quota.resetAt && new Date(quota.resetAt).getTime() > Date.now()) {
           const account = c.id?.slice(0, 8) || "unknown";
           log.info("AG_QUOTA", `${account} | CACHE_BLOCK ${model} — skip upstream until ${quota.resetAt}`);
@@ -117,9 +148,11 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
       // Find earliest persistent lock or lazy Antigravity quota-cache reset for retry timing.
       const lockedConns = connections.filter(c => isModelLockActive(c, model));
       const expiries = lockedConns.map(c => getEarliestModelLockUntil(c)).filter(Boolean);
+      for(const q of quotaDecisions.values())if(q.blocked&&q.retryAt)expiries.push(q.retryAt);
       if (isAntigravity && model && antigravityQuotaCache) {
         connections.forEach((c) => {
-          const resetAt = antigravityQuotaCache.get(c.id)?.[model]?.resetAt;
+          const connQuotas = antigravityQuotaCache.get(c.id);
+          const resetAt = (getAntigravityModelQuota(connQuotas, model) || connQuotas?.[model])?.resetAt;
           if (resetAt && new Date(resetAt).getTime() > Date.now()) expiries.push(resetAt);
         });
       }
@@ -139,7 +172,6 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
       return null;
     }
 
-    const settings = await getSettings();
     // Per-provider strategy overrides global setting
     const providerOverride = (settings.providerStrategies || {})[providerId] || {};
     const strategy = providerOverride.fallbackStrategy || settings.fallbackStrategy || "fill-first";
@@ -296,7 +328,7 @@ export async function markAccountUnavailable(connectionId, status, errorText, pr
       : Math.min(resetsAtMs - Date.now(), MAX_RATE_LIMIT_COOLDOWN_MS);
     newBackoffLevel = 0;
   } else {
-    ({ shouldFallback, cooldownMs, newBackoffLevel } = checkFallbackError(status, errorText, backoffLevel));
+    ({ shouldFallback, cooldownMs, newBackoffLevel } = checkFallbackError(status, errorText, backoffLevel, provider ? resolveProviderId(provider) : null));
   }
   if (!shouldFallback) return { shouldFallback: false, cooldownMs: 0 };
 
@@ -377,19 +409,14 @@ export async function clearAccountError(connectionId, currentConnection, model =
  * Extract API key from request headers
  */
 export function extractApiKey(request) {
-  // Check Authorization header first
-  const authHeader = request.headers.get("Authorization");
-  if (authHeader?.startsWith("Bearer ")) {
-    return authHeader.slice(7);
-  }
-
-  // Check Anthropic x-api-key header
-  const xApiKey = request.headers.get("x-api-key");
-  if (xApiKey) {
-    return xApiKey;
-  }
-
-  return null;
+  const headers = request?.headers;
+  if (!headers) return null;
+  const auth = /^Bearer\s+(\S+)$/i.exec(headers.get("authorization") || "");
+  if (auth) return auth[1];
+  const key = headers.get("x-api-key") || headers.get("x-goog-api-key");
+  if (key) return key;
+  try { return new URL(request.url).searchParams.get("key") || null; }
+  catch { return null; }
 }
 
 /**

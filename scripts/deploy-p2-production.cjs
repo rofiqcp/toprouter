@@ -78,7 +78,7 @@ async function run() {
     "src/backend/middleware/rateLimit.js",
     "src/lib/db/repos/apiKeysRepo.js",
     "src/lib/db/schema.js",
-    "src/lib/db/adapters/pgAdapter.js",
+    "src/lib/db/pool.js",
     "src/lib/db/migrations/index.js",
     "src/lib/db/index.js",
     "src/lib/localDb.js",

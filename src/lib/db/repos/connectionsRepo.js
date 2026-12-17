@@ -1,5 +1,7 @@
+import { firstRow, resultRows, withTransaction } from "../queryResults.js";
 import { v4 as uuidv4 } from "uuid";
-import { getAdapter } from "../driver.js";
+import { getDatabase } from "../driver.js";
+import { decryptConnectionData, encryptConnectionData } from "../credentialVault.js";
 import { parseJson, stringifyJson } from "../helpers/jsonCol.js";
 
 const OPTIONAL_FIELDS = [
@@ -34,7 +36,7 @@ function resetHealthStateOnActivation(existing, patch) {
 
 function rowToConn(row) {
   if (!row) return null;
-  const extra = parseJson(row.data, {});
+  const extra = decryptConnectionData(parseJson(row.data, {}), row.id);
   return {
     ...extra,
     id: row.id,
@@ -57,20 +59,15 @@ function connToRow(c) {
     email: email ?? null,
     priority: priority ?? null,
     isActive: isActive === false ? 0 : 1,
-    data: stringifyJson(rest),
+    data: stringifyJson(encryptConnectionData(rest,id)),
     createdAt, updatedAt,
   };
 }
 
 async function upsert(db, c) {
   const r = connToRow(c);
-  await db.run(
-    `INSERT INTO providerConnections(id, provider, authType, name, email, priority, isActive, data, createdAt, updatedAt)
-     VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT(id) DO UPDATE SET
-       provider=excluded.provider, authType=excluded.authType, name=excluded.name,
-       email=excluded.email, priority=excluded.priority, isActive=excluded.isActive,
-       data=excluded.data, updatedAt=excluded.updatedAt`,
+  await db.query(
+    "INSERT INTO providerconnections(id, provider, authType, name, email, priority, isActive, data, createdAt, updatedAt)\n     VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)\n     ON CONFLICT(id) DO UPDATE SET\n       provider=excluded.provider, authType=excluded.authType, name=excluded.name,\n       email=excluded.email, priority=excluded.priority, isActive=excluded.isActive,\n       data=excluded.data, updatedAt=excluded.updatedAt",
     [r.id, r.provider, r.authType, r.name, r.email, r.priority, r.isActive, r.data, r.createdAt, r.updatedAt]
   );
 }
@@ -87,43 +84,43 @@ function deriveConnectionName(data, fallbackName) {
 }
 
 export async function getProviderConnections(filter = {}) {
-  const db = await getAdapter();
+  const db = await getDatabase();
   const where = [];
   const params = [];
-  if (filter.provider) { where.push("provider = ?"); params.push(filter.provider); }
-  if (filter.isActive !== undefined) { where.push("isActive = ?"); params.push(filter.isActive ? 1 : 0); }
+  if (filter.provider) { where.push("provider = $" + (params.length + 1)); params.push(filter.provider); }
+  if (filter.isActive !== undefined) { where.push("isActive = $" + (params.length + 1)); params.push(filter.isActive ? 1 : 0); }
   const sql = `SELECT * FROM providerConnections${where.length ? ` WHERE ${where.join(" AND ")}` : ""}`;
-  const rows = await db.all(sql, params);
+  const rows = await db.query(sql, params).then(resultRows);
   const list = rows.map(rowToConn);
   list.sort((a, b) => (a.priority || 999) - (b.priority || 999));
   return list;
 }
 
 export async function getProviderConnectionById(id) {
-  const db = await getAdapter();
-  const row = await db.get(`SELECT * FROM providerConnections WHERE id = ?`, [id]);
+  const db = await getDatabase();
+  const row = await db.query("SELECT * FROM providerconnections WHERE id = $1", [id]).then(firstRow);
   return rowToConn(row);
 }
 
 async function reorderInTx(tx, providerId) {
-  const list = (await tx.all(`SELECT * FROM providerConnections WHERE provider = ?`, [providerId])).map(rowToConn);
+  const list = (await tx.query("SELECT * FROM providerconnections WHERE provider = $1", [providerId]).then(resultRows)).map(rowToConn);
   list.sort((a, b) => {
     const pDiff = (a.priority || 0) - (b.priority || 0);
     if (pDiff !== 0) return pDiff;
     return new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0);
   });
   for (let i = 0; i < list.length; i++) {
-    await tx.run(`UPDATE providerConnections SET priority = ? WHERE id = ?`, [i + 1, list[i].id]);
+    await tx.query("UPDATE providerconnections SET priority = $1 WHERE id = $2", [i + 1, list[i].id]);
   }
 }
 
-export async function createProviderConnection(data) {
-  const db = await getAdapter();
+export async function createProviderConnection(data, { allowDuplicateApiKeyName = false } = {}) {
+  const db = await getDatabase();
   const now = new Date().toISOString();
   let result;
 
-  await db.transaction(async (db) => {
-    const all = (await db.all(`SELECT * FROM providerConnections WHERE provider = ?`, [data.provider])).map(rowToConn);
+  await withTransaction(db, async (db) => {
+    const all = (await db.query("SELECT * FROM providerconnections WHERE provider = $1", [data.provider]).then(resultRows)).map(rowToConn);
 
     let existing = null;
     if (data.authType === "oauth" && data.email) {
@@ -149,7 +146,7 @@ export async function createProviderConnection(data) {
         if (incomingUsername || existingUsername) return false;
         return true;
       });
-    } else if (data.authType === "apikey" && data.name) {
+    } else if (data.authType === "apikey" && data.name && !allowDuplicateApiKeyName) {
       existing = all.find(c => c.authType === "apikey" && c.name === data.name);
     }
     // access_token: never dedup — user manages duplicates manually
@@ -198,10 +195,10 @@ export async function createProviderConnection(data) {
 }
 
 export async function updateProviderConnection(id, data) {
-  const db = await getAdapter();
+  const db = await getDatabase();
   let result;
-  await db.transaction(async (db) => {
-    const row = await db.get(`SELECT * FROM providerConnections WHERE id = ?`, [id]);
+  await withTransaction(db, async (db) => {
+    const row = await db.query("SELECT * FROM providerconnections WHERE id = $1 FOR UPDATE", [id]).then(firstRow);
     if (!row) { result = null; return; }
     const existing = rowToConn(row);
     const normalized = resetHealthStateOnActivation(existing, data);
@@ -214,12 +211,12 @@ export async function updateProviderConnection(id, data) {
 }
 
 export async function deleteProviderConnection(id) {
-  const db = await getAdapter();
+  const db = await getDatabase();
   let ok = false;
-  await db.transaction(async (db) => {
-    const row = await db.get(`SELECT provider FROM providerConnections WHERE id = ?`, [id]);
+  await withTransaction(db, async (db) => {
+    const row = await db.query("SELECT provider FROM providerconnections WHERE id = $1", [id]).then(firstRow);
     if (!row) return;
-    await db.run(`DELETE FROM providerConnections WHERE id = ?`, [id]);
+    await db.query("DELETE FROM providerconnections WHERE id = $1", [id]);
     await reorderInTx(db, row.provider);
     ok = true;
   });
@@ -227,19 +224,19 @@ export async function deleteProviderConnection(id) {
 }
 
 export async function deleteProviderConnectionsByProvider(providerId) {
-  const db = await getAdapter();
-  const before = await db.get(`SELECT COUNT(*) AS n FROM providerConnections WHERE provider = ?`, [providerId]);
-  await db.run(`DELETE FROM providerConnections WHERE provider = ?`, [providerId]);
+  const db = await getDatabase();
+  const before = await db.query("SELECT COUNT(*) AS n FROM providerconnections WHERE provider = $1", [providerId]).then(firstRow);
+  await db.query("DELETE FROM providerconnections WHERE provider = $1", [providerId]);
   return before?.n || 0;
 }
 
 export async function reorderProviderConnections(providerId) {
-  const db = await getAdapter();
-  await db.transaction(async (tx) => { await reorderInTx(tx, providerId); });
+  const db = await getDatabase();
+  await withTransaction(db, async (tx) => { await reorderInTx(tx, providerId); });
 }
 
 export async function cleanupProviderConnections() {
-  const db = await getAdapter();
+  const db = await getDatabase();
   const fieldsToCheck = [
     "displayName", "email", "globalPriority", "defaultModel",
     "accessToken", "refreshToken", "expiresAt", "tokenType",
@@ -248,8 +245,8 @@ export async function cleanupProviderConnections() {
     "consecutiveUseCount",
   ];
   let cleaned = 0;
-  await db.transaction(async (db) => {
-    const rows = await db.all(`SELECT * FROM providerConnections`);
+  await withTransaction(db, async (db) => {
+    const rows = await db.query("SELECT * FROM providerconnections").then(resultRows);
     for (const row of rows) {
       const conn = rowToConn(row);
       let dirty = false;

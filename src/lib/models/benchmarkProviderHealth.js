@@ -1,12 +1,14 @@
+import { resultRows } from "../db/queryResults.js";
 import {getProviderConnections} from "../db/repos/connectionsRepo.js";
 import {modelDb} from "./modelControl.js";
+import {uniqueCatalogQuery} from "./catalogIdentity.js";
 // Public administrative aggregates only: never export keys, emails, account IDs,
 // refresh tokens, original provider error messages or raw provider metadata.
 export async function providerHealthSnapshot(){
- const db=await modelDb();
+ const db=await modelDb(),projection=await uniqueCatalogQuery();
  const accounts=await getProviderConnections();
- const catalog=await db.all("SELECT provider,kind,enabled,lastseen,lasttest,testok FROM modelcatalog");
- const health=await db.all("SELECT id,state,untilms FROM modelhealth");
+ const catalog=await db.query(projection.sql+"SELECT canonicalprovider AS provider,kind,enabled,lastseen,lasttest,testok FROM unique_catalog",projection.params).then(resultRows);
+ const health=await db.query("SELECT id,state,untilms FROM modelhealth").then(resultRows);
  const now=Date.now(),staleAfter=7*86400000;
  const providers=new Map();
  const ensure=id=>{
@@ -16,7 +18,7 @@ export async function providerHealthSnapshot(){
   return providers.get(id);
  };
  for(const a of accounts){
-  const p=ensure(a.provider);p.accounts++;
+  const p=ensure(projection.aliases.get(a.provider)?.canonical||a.provider);p.accounts++;
   if(a.isActive)p.activeAccounts++;
   const until=Date.parse(a.rateLimitedUntil||"");
   if(Number.isFinite(until)&&until>now)p.rateLimitedAccounts++;
@@ -33,9 +35,11 @@ export async function providerHealthSnapshot(){
    if(!m.testok)p.failedModelTests++;
   }
  }
+ const cooled=new Set();
  for(const h of health){
-  const provider=String(h.id||"").split("/")[0],p=providers.get(provider);
-  if(p&&h.state==="cooldown"&&Number(h.untilms)>now)p.cooldownModels++;
+  const id=String(h.id||""),sep=id.indexOf("/");if(sep<1)continue;
+  const prefix=id.slice(0,sep),provider=projection.aliases.get(prefix)?.canonical||prefix,p=providers.get(provider),key=JSON.stringify([provider,id.slice(sep+1)]);
+  if(p&&h.state==="cooldown"&&Number(h.untilms)>now&&!cooled.has(key)){cooled.add(key);p.cooldownModels++;}
  }
  const rows=[...providers.values()].sort((a,b)=>b.models-a.models||a.provider.localeCompare(b.provider));
  return {updatedAt:new Date().toISOString(),catalogTtlDays:7,providers:rows,

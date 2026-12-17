@@ -1,6 +1,9 @@
 "use server";
 
 import { NextResponse } from "next/server";
+import { parseModel } from "open-sse/services/model.js";
+import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
+import { resolveCliApiKey } from "../resolveApiKey.js";
 import { exec } from "child_process";
 import { promisify } from "util";
 import fs from "fs/promises";
@@ -13,6 +16,12 @@ const getConfigDir = () => path.join(os.homedir(), ".config", "opencode");
 const getConfigPath = () => path.join(getConfigDir(), "opencode.json");
 const PROVIDER_NAME = "toprouter";
 const LEGACY_PROVIDER_NAME = "9router";
+function buildEffortVariants(modelId) {
+  const {provider,model} = parseModel(modelId);
+  if (!provider || !model || /\([^()]+\)$/.test(model)) return null;
+  const levels = getThinkingLevels(provider,model);
+  return levels?.length ? Object.fromEntries(levels.map(level => [level,{reasoningEffort:level}])) : null;
+}
 
 // Check if opencode CLI is installed (via which/where or config file exists)
 const checkOpenCodeInstalled = async () => {
@@ -95,9 +104,9 @@ export async function POST(request) {
     const { baseUrl, apiKey, model, models, activeModel, subagentModel } = await request.json();
 
     // Accept either `model` (string, legacy) or `models` (array of strings)
-    const modelsArray = Array.isArray(models) ? models.slice() : (typeof model === "string" ? [model] : []);
+    const modelsArray = [...new Set((Array.isArray(models) ? models : [model]).filter(m => typeof m === "string").map(m => m.trim()).filter(m => m && !["__proto__","constructor","prototype"].includes(m)))];
 
-    if (!baseUrl || modelsArray.length === 0) {
+    if (typeof baseUrl !== "string" || !/^https?:\/\//i.test(baseUrl) || modelsArray.length === 0) {
       return NextResponse.json({ error: "baseUrl and at least one model are required" }, { status: 400 });
     }
 
@@ -111,10 +120,16 @@ export async function POST(request) {
     try {
       const existing = await fs.readFile(configPath, "utf-8");
       config = JSON.parse(existing);
-    } catch { /* No existing config */ }
+    } catch (error) {
+      if(error.code !== "ENOENT") return NextResponse.json({error:"Existing OpenCode configuration cannot be parsed; no changes written."},{status:400});
+    }
+    if (!config || typeof config !== "object" || Array.isArray(config)) {
+      return NextResponse.json({error:"Invalid existing OpenCode configuration; no changes written."},{status:400});
+    }
 
     const normalizedBaseUrl = baseUrl.endsWith("/v1") ? baseUrl : `${baseUrl}/v1`;
-    const keyToUse = apiKey || "sk_toprouter";
+    const priorKey = config.provider?.[PROVIDER_NAME]?.options?.apiKey || config.provider?.[LEGACY_PROVIDER_NAME]?.options?.apiKey;
+    const keyToUse = await resolveCliApiKey(apiKey || (priorKey === "sk_toprouter" ? "" : priorKey));
     const effectiveSubagentModel = subagentModel || modelsArray[0];
 
     // Ensure provider object
@@ -136,7 +151,11 @@ export async function POST(request) {
     // Add or update entries for all requested models
     for (const m of modelsArray) {
       if (!m || typeof m !== "string") continue;
-      existingProvider.models[m] = { name: m, modalities: { input: ["text", "image"], output: ["text"] } };
+      const previous = Object.hasOwn(existingProvider.models,m) ? existingProvider.models[m] : null;
+      const entry = {name:m,modalities:{input:["text","image"],output:["text"]},...previous};
+      const variants = entry.variants ?? buildEffortVariants(m);
+      if (variants) entry.variants = variants;
+      existingProvider.models[m] = entry;
     }
 
     // Save merged provider under the TopRouter id and remove the legacy id
@@ -157,6 +176,7 @@ export async function POST(request) {
     // Add subagent configuration
     if (!config.agent) config.agent = {};
     config.agent.explorer = {
+      ...config.agent.explorer,
       description: "Fast explorer subagent for codebase exploration",
       mode: "subagent",
       model: `${PROVIDER_NAME}/${effectiveSubagentModel}`,

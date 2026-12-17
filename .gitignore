@@ -172,3 +172,15 @@ database.json.*
 
 # Isolated P1 trace timeline production build
 /.next-p1-timeline-prod/
+
+# Isolated, validated Usage production release
+/.next-usage-repair-prod/
+.env.test
+
+# Isolated TopRouter frontend performance builds
+/.next-frontend-perf-20261211*/
+
+/.qa-ui-1214/
+/.next-ui-20261214*/
+
+/.qa-ui-1214-extra/

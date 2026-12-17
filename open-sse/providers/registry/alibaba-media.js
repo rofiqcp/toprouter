@@ -12,6 +12,7 @@ export default {
   },
   category: "apikey",
   authType: "apikey",
+  credentialFallback: ["alims-intl", "alibaba-intl"],
   transport: null,
   serviceKinds: ["image", "imageEdit", "video"],
   imageConfig: {

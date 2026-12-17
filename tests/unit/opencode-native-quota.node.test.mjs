@@ -11,51 +11,30 @@ test("validates loopback-only local OpenCode native bridge", () => {
   ]) assert.throws(()=>nativeStatusBase(invalid));
 });
 
-test("disabled bridge does not invent a quota or upstream result", async () => {
+test("disabled bridge does not synthesize an upstream quota", async () => {
   assert.deepEqual(await getOpenCodeNativeStatus({url:""}),{
-    enabled:false, connected:false, freeQuotaLimited:false, retryAfterMs:0, retryAt:null,
+    enabled:false, connected:false, ready:false,
   });
 });
-
-test("bridge free quota state preserves upstream reset estimate", async () => {
+test("online bridge reports connectivity, not an account-wide model limit", async () => {
   const state=await getOpenCodeNativeStatus({
     url:"http://127.0.0.1:24191",
     fetchImpl:async ()=>({ok:true,json:async ()=>({
       bridge:true,version:"v2",officialOpenCodeReady:true,
-      freeQuotaLimited:true,retryAfterMs:54000000
     })})
   });
-  assert.equal(state.enabled,true);
-  assert.equal(state.connected,true);
-  assert.equal(state.ready,true);
-  assert.equal(state.freeQuotaLimited,true);
-  assert.equal(state.retryAfterMs,54000000);
-  assert.ok(new Date(state.retryAt).getTime()>Date.now());
+  assert.deepEqual(state,{enabled:true,connected:true,ready:true});
+  assert.equal(Object.hasOwn(state,"freeQuotaLimited"),false);
 });
-
-test("ready bridge with available quota has no inferred CALLABLE models", async () => {
-  const state=await getOpenCodeNativeStatus({
-    url:"http://127.0.0.1:24191",
-    fetchImpl:async ()=>({ok:true,json:async ()=>({
-      bridge:true,version:"v2",officialOpenCodeReady:true,freeQuotaLimited:false,retryAfterMs:0
-    })})
-  });
-  assert.equal(state.freeQuotaLimited,false);
-  assert.equal(state.retryAt,null);
-  assert.equal(Object.hasOwn(state,"callable"),false);
-});
-
-test("offline bridge fails closed without suggesting quota exhausted", async () => {
+test("offline bridge fails closed without invented cooldown", async () => {
   const state=await getOpenCodeNativeStatus({
     url:"http://127.0.0.1:24191",fetchImpl:async()=>{throw new Error("ECONNREFUSED");}
   });
-  assert.equal(state.enabled,true);
   assert.equal(state.connected,false);
   assert.equal(state.ready,false);
-  assert.equal(state.freeQuotaLimited,false);
+  assert.equal(Object.hasOwn(state,"retryAfterMs"),false);
 });
-
-test("rejects unexpected service identity",async()=>{
+test("rejects unexpected bridge identity",async()=>{
   const state=await getOpenCodeNativeStatus({
     url:"http://127.0.0.1:24191",
     fetchImpl:async()=>({ok:true,json:async()=>({bridge:false,version:"v2"})})

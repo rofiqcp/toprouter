@@ -1,6 +1,8 @@
 "use client";
 
+import { fetchDashboardSettings } from "@/shared/utils/fetchDashboardSettings";
 import { useState, useEffect, useCallback, useRef, useMemo } from "react";
+import { useSearchParams, useRouter, usePathname } from "next/navigation";
 import ProviderIcon from "@/shared/components/ProviderIcon";
 import QuotaTable from "./QuotaTable";
 import Toggle from "@/shared/components/Toggle";
@@ -136,6 +138,9 @@ function formatTimeRemaining(value) {
 
 export default function ProviderLimits() {
   const { copied, copy } = useCopyToClipboard();
+  const searchParams = useSearchParams();
+  const router = useRouter();
+  const pathname = usePathname();
   const [connections, setConnections] = useState([]);
   const [quotaData, setQuotaData] = useState({});
   const [loading, setLoading] = useState({});
@@ -155,7 +160,14 @@ export default function ProviderLimits() {
   const [showEditModal, setShowEditModal] = useState(false);
   const [selectedConnection, setSelectedConnection] = useState(null);
   const [proxyPools, setProxyPools] = useState([]);
-  const [providerFilter, setProviderFilter] = useState("all");
+  const providerFilter = searchParams?.get("provider") || "all";
+  const setProviderFilter = useCallback((value) => {
+    const params = new URLSearchParams(searchParams?.toString() || "");
+    if (value === "all") params.delete("provider");
+    else params.set("provider", value);
+    const query = params.toString();
+    router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
+  }, [pathname, router, searchParams]);
   const [providerOptions, setProviderOptions] = useState([]);
   const [accountFilter, setAccountFilter] = useState("all");
   const [quotaSortMode, setQuotaSortMode] = useState("default");
@@ -552,8 +564,7 @@ export default function ProviderLimits() {
 
   // Load auto-ping per-connection maps
   useEffect(() => {
-    fetch("/api/settings", { cache: "no-store" })
-      .then((r) => (r.ok ? r.json() : {}))
+    fetchDashboardSettings()
       .then((s) => {
         setAutoPingMaps({
           claude: s?.claudeAutoPing?.connections || {},
@@ -774,7 +785,9 @@ export default function ProviderLimits() {
 
   const handleEnableAvailable = () => {
     const ids = sortedConnections
-      .filter((c) => !(c.isActive ?? true) && !isConnectionDepleted(c))
+      .filter((c) => !(c.isActive ?? true) && !isConnectionDepleted(c) &&
+        (!["qwen-cli", "codebuddy", "codebuddy-cn", "codebuddy-intl"].includes(c.provider) ||
+          (quotaData[c.id]?.quotas || []).some(q => Number.isFinite(q.total) && q.total > 0)))
       .map((c) => c.id);
     bulkSetActive(ids, true);
   };
@@ -1285,7 +1298,7 @@ export default function ProviderLimits() {
                     </span>
                     <p className="mt-1.5 text-xs text-text-muted">{error}</p>
                   </div>
-                ) : quota?.message ? (
+                ) : quota?.message && !visibleQuotas.length && !quota?.raw?.localUsage ? (
                   <div className="text-center py-5">
                     <p className="text-xs text-text-muted">{quota.message}</p>
                   </div>
@@ -1299,6 +1312,41 @@ export default function ProviderLimits() {
                     }
                     onHideQuota={(quotaRow) => handleHideQuota(conn.provider, quotaRow)}
                   />
+                )}
+                {!error && !isLoading && quota?.raw && ["qwen-cli", "codebuddy", "codebuddy-cn", "codebuddy-intl"].includes(conn.provider) && (
+                  <div className="space-y-2 px-1 py-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-text-muted">
+                      <span>{quota.raw.quotaSource === "provider" ? "Provider credit packages" : "Server balance unavailable"}{quota.raw.region ? " · " + quota.raw.region : ""}</span>
+                      {quota.raw.plan && <span className="font-medium">{quota.raw.plan}</span>}
+                      {quota.raw.accountStatus && <span>{quota.raw.accountStatus}</span>}
+                    </div>
+                    {quota.raw.localUsage?.windows?.length > 0 && (
+                      <div className="space-y-1">
+                        <p className="text-[11px] font-medium text-text-muted">TopRouter recorded activity (rolling windows)</p>
+                        <div className="grid grid-cols-3 gap-1">
+                          {quota.raw.localUsage.windows.map(w => (
+                            <div key={w.hours} className="min-w-0 rounded-lg bg-black/[0.03] dark:bg-white/[0.04] px-2 py-1.5">
+                              <div className="text-[10px] text-text-muted">{w.hours === 24 ? "24 hours" : w.hours === 168 ? "7 days" : "30 days"}</div>
+                              <div className="text-xs font-medium tabular-nums">{w.requests.toLocaleString()} requests</div>
+                              <div className="text-[10px] tabular-nums text-text-muted">{(w.inputTokens + w.outputTokens).toLocaleString()} tokens</div>
+                              {conn.provider === "codebuddy" && (() => {
+                                const c = quota.raw.creditUsage?.windows?.find(x => x.hours === w.hours);
+                                return <div className="text-[10px] tabular-nums text-text-muted" title="Actual reported credits; not a remaining quota">
+                                  {c?.credits != null ? c.credits.toLocaleString(undefined, { maximumFractionDigits: 4 }) + " credits reported" : "Credits not reported"}
+                                  {!!c?.partial && " (partial)"}
+                                </div>;
+                              })()}
+                            </div>
+                          ))}
+                        </div>
+                        {conn.provider === "codebuddy" && <p className="text-[10px] text-text-muted">Reported credits cover only CLI turns with available billing data. They may include connection tests and do not represent total account spend.{quota.raw.creditUsage?.truncated ? " Older records were omitted." : ""}</p>}
+                      </div>
+                    )}
+                    {quota.raw.managementUrl && <a href={quota.raw.managementUrl} target="_blank" rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] text-primary hover:underline">
+                      <span className="material-symbols-outlined text-[13px]">open_in_new</span> Account usage / billing
+                    </a>}
+                  </div>
                 )}
                 {quota?.message && !error && !isLoading && (
                   <p className="mt-2 px-1 text-[10px] leading-relaxed text-text-muted">

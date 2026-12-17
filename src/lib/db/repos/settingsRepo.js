@@ -1,4 +1,5 @@
-import { getAdapter } from "../driver.js";
+import { firstRow, withTransaction } from "../queryResults.js";
+import { getDatabase } from "../driver.js";
 import { parseJson, stringifyJson } from "../helpers/jsonCol.js";
 
 const DEFAULT_MITM_ROUTER_BASE = "http://localhost:20128";
@@ -13,6 +14,7 @@ const DEFAULT_SETTINGS = {
   tailscaleUrl: "",
   stickyRoundRobinLimit: 3,
   providerStrategies: {},
+  providerOverrides: {},
   quotaVisibility: {},
   comboStrategy: "fallback",
   comboStickyRoundRobinLimit: 1,
@@ -68,8 +70,8 @@ const DEFAULT_SETTINGS = {
 };
 
 async function readRaw() {
-  const db = await getAdapter();
-  const row = await db.get(`SELECT data FROM settings WHERE id = 1`);
+  const db = await getDatabase();
+  const row = await db.query(`SELECT data FROM settings WHERE id = 1`).then(firstRow);
   return row ? parseJson(row.data, {}) : {};
 }
 
@@ -99,14 +101,15 @@ export async function getSettings() {
 
 // Atomic read-merge-write inside transaction (prevents losing concurrent updates)
 export async function updateSettings(updates) {
-  const db = await getAdapter();
+  const db = await getDatabase();
   let next;
-  await db.transaction(async (tx) => {
-    const row = await tx.get(`SELECT data FROM settings WHERE id = 1`);
+  await withTransaction(db, async (tx) => {
+    await tx.query("SELECT pg_advisory_xact_lock(hashtext($1)) AS locked",["toprouter:settings-write"]).then(firstRow);
+    const row = await tx.query(`SELECT data FROM settings WHERE id = 1`).then(firstRow);
     const current = row ? parseJson(row.data, {}) : {};
     next = { ...current, ...updates };
-    await tx.run(
-      `INSERT INTO settings(id, data) VALUES(1, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data`,
+    await tx.query(
+      "INSERT INTO settings(id, data) VALUES(1, $1) ON CONFLICT(id) DO UPDATE SET data = excluded.data",
       [stringifyJson(next)],
     );
   });
@@ -130,4 +133,17 @@ export async function getCloudUrl() {
 
 export async function exportSettings() {
   return await readRaw();
+}
+
+export async function updateProviderHeaders(provider, headers) {
+  const db = await getDatabase();
+  await withTransaction(db, async tx => {
+    await tx.query("SELECT pg_advisory_xact_lock(hashtext($1)) AS locked",["toprouter:settings-write"]).then(firstRow);
+    const row = await tx.query("SELECT data FROM settings WHERE id = 1").then(firstRow);
+    const current = row ? parseJson(row.data, {}) : {};
+    const overrides = {...current.providerOverrides};
+    if (Object.keys(headers).length) overrides[provider] = {headers};
+    else delete overrides[provider];
+    await tx.query("INSERT INTO settings(id, data) VALUES(1, $1) ON CONFLICT(id) DO UPDATE SET data = excluded.data",[stringifyJson({...current,providerOverrides:overrides})]);
+  });
 }

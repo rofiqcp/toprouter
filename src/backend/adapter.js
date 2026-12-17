@@ -7,12 +7,13 @@
  */
 
 import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 
 /**
  * Build a Web API Request from an Express req.
  * Handles JSON bodies, FormData (multipart), and raw streams.
  */
-export function expressToWebRequest(req, baseUrl) {
+export function expressToWebRequest(req, baseUrl, signal) {
   const url = `${baseUrl}${req.originalUrl || req.url}`;
   const headers = new Headers();
   for (const [key, value] of Object.entries(req.headers)) {
@@ -42,6 +43,7 @@ export function expressToWebRequest(req, baseUrl) {
   return new Request(url, { duplex: "half",
     method: req.method,
     headers,
+    signal,
     body: ["GET", "HEAD"].includes(req.method) ? null : body,
   });
 }
@@ -56,36 +58,28 @@ export async function webResponseToExpress(webResponse, res) {
 
   // Headers
   for (const [key, value] of webResponse.headers.entries()) {
-    // Skip transfer-encoding — Express handles chunking
-    if (key.toLowerCase() === "transfer-encoding") continue;
+    const lower = key.toLowerCase();
+    // Skip transfer-encoding — Express handles chunking; set-cookie handled below
+    if (lower === "transfer-encoding" || lower === "set-cookie") continue;
     res.setHeader(key, value);
   }
+  const setCookies = webResponse.headers.getSetCookie?.() || [];
+  if (setCookies.length > 0) {
+    res.setHeader("Set-Cookie", setCookies);
+  }
 
-  // Body
-  const contentType = webResponse.headers.get("content-type") || "";
-
-  if (contentType.startsWith("text/event-stream") || webResponse.body) {
-    // Streaming response (SSE or any stream) — pipe body ReadableStream → Node stream → Express res
-    if (webResponse.body) {
-      const nodeStream = Readable.fromWeb(webResponse.body);
-      nodeStream.pipe(res, { end: true });
-
-      // Handle stream errors
-      nodeStream.on("error", (err) => {
-        console.error("[adapter] Stream error:", err.message);
-        if (!res.headersSent) res.status(500).json({ error: "Stream error" });
-        res.end();
-      });
-    } else {
-      res.end();
+  if (res.destroyed) {
+    await webResponse.body?.cancel().catch(() => {});
+    return;
+  }
+  if (webResponse.body) {
+    // Await completion; pipeline destroys the source on client disconnect.
+    try {
+      await pipeline(Readable.fromWeb(webResponse.body), res);
+    } catch (err) {
+      if (err?.code !== "ERR_STREAM_PREMATURE_CLOSE" && !res.destroyed) throw err;
     }
   } else {
-    // Non-streaming — buffer and send
-    const buf = await webResponse.arrayBuffer();
-    if (buf.byteLength > 0) {
-      res.end(Buffer.from(buf));
-    } else {
-      res.end();
-    }
+    res.end();
   }
 }

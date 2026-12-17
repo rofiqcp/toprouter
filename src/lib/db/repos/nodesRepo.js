@@ -1,5 +1,6 @@
+import { firstRow, resultRows, withTransaction } from "../queryResults.js";
 import { v4 as uuidv4 } from "uuid";
-import { getAdapter } from "../driver.js";
+import { getDatabase } from "../driver.js";
 import { parseJson, stringifyJson } from "../helpers/jsonCol.js";
 
 function rowToNode(row) {
@@ -15,33 +16,30 @@ function nodeToRow(n) {
 
 async function upsert(db, n) {
   const r = nodeToRow(n);
-  await db.run(
-    `INSERT INTO providerNodes(id, type, name, data, createdAt, updatedAt)
-     VALUES(?, ?, ?, ?, ?, ?)
-     ON CONFLICT(id) DO UPDATE SET
-       type=excluded.type, name=excluded.name, data=excluded.data, updatedAt=excluded.updatedAt`,
+  await db.query(
+    "INSERT INTO providernodes(id, type, name, data, createdAt, updatedAt)\n     VALUES($1, $2, $3, $4, $5, $6)\n     ON CONFLICT(id) DO UPDATE SET\n       type=excluded.type, name=excluded.name, data=excluded.data, updatedAt=excluded.updatedAt",
     [r.id, r.type, r.name, r.data, r.createdAt, r.updatedAt]
   );
 }
 
 export async function getProviderNodes(filter = {}) {
-  const db = await getAdapter();
+  const db = await getDatabase();
   const where = [];
   const params = [];
-  if (filter.type) { where.push("type = ?"); params.push(filter.type); }
+  if (filter.type) { where.push("type = $" + (params.length + 1)); params.push(filter.type); }
   const sql = `SELECT * FROM providerNodes${where.length ? ` WHERE ${where.join(" AND ")}` : ""}`;
-  const rows = await db.all(sql, params);
+  const rows = await db.query(sql, params).then(resultRows);
   return rows.map(rowToNode);
 }
 
 export async function getProviderNodeById(id) {
-  const db = await getAdapter();
-  const row = await db.get(`SELECT * FROM providerNodes WHERE id = ?`, [id]);
+  const db = await getDatabase();
+  const row = await db.query("SELECT * FROM providernodes WHERE id = $1", [id]).then(firstRow);
   return rowToNode(row);
 }
 
 export async function createProviderNode(data) {
-  const db = await getAdapter();
+  const db = await getDatabase();
   const now = new Date().toISOString();
   const node = { id: data.id || uuidv4(), type: data.type, name: data.name, prefix: data.prefix, apiType: data.apiType, baseUrl: data.baseUrl, createdAt: now, updatedAt: now };
   await upsert(db, node);
@@ -49,10 +47,10 @@ export async function createProviderNode(data) {
 }
 
 export async function updateProviderNode(id, data) {
-  const db = await getAdapter();
+  const db = await getDatabase();
   let result = null;
-  await db.transaction(async (db) => {
-    const row = await db.get(`SELECT * FROM providerNodes WHERE id = ?`, [id]);
+  await withTransaction(db, async (db) => {
+    const row = await db.query("SELECT * FROM providernodes WHERE id = $1", [id]).then(firstRow);
     if (!row) return;
     const merged = { ...rowToNode(row), ...data, updatedAt: new Date().toISOString() };
     await upsert(db, merged);
@@ -62,13 +60,13 @@ export async function updateProviderNode(id, data) {
 }
 
 export async function deleteProviderNode(id) {
-  const db = await getAdapter();
+  const db = await getDatabase();
   let removed = null;
-  await db.transaction(async (db) => {
-    const row = await db.get(`SELECT * FROM providerNodes WHERE id = ?`, [id]);
+  await withTransaction(db, async (db) => {
+    const row = await db.query("SELECT * FROM providernodes WHERE id = $1", [id]).then(firstRow);
     if (!row) return;
     removed = rowToNode(row);
-    await db.run(`DELETE FROM providerNodes WHERE id = ?`, [id]);
+    await db.query("DELETE FROM providernodes WHERE id = $1", [id]);
   });
   return removed;
 }

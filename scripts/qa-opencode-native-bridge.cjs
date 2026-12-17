@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Local-only smoke audit. Never sends inference when upstream quota is exhausted.
+// Local-only bridge smoke checks, with optional real CLI-backed inference.
 "use strict";
 const fs=require("node:fs");
 const assert=require("node:assert/strict");
@@ -19,18 +19,22 @@ const p="/home/sirobo/.config/opencode/toprouter-native-bridge-secret.json";
  assert.equal(unauthorized.status,401,"bridge must not accept unauthenticated requests");
  const bad=await fetch(url+"/zen/v1/chat/completions",{method:"POST",headers:{Authorization:"Bearer "+crypto.randomBytes(20).toString("hex"),"Content-Type":"application/json"},body:"{}"});
  assert.equal(bad.status,401);
- if (info.freeQuotaLimited) {
-  const limited=await fetch(url+"/zen/v1/chat/completions",{
-   method:"POST",headers:{Authorization:"Bearer "+cfg.bridgeToken,"Content-Type":"application/json"},
-   body:JSON.stringify({model:"glm-5.3-flash-free",messages:[{role:"user",content:"ignored during local upstream quota cooldown"}]})
+ if (process.argv.includes("--infer")) {
+  const resp = await fetch(url+"/zen/v1/chat/completions",{
+    method:"POST",
+    headers:{Authorization:"Bearer "+cfg.bridgeToken,"Content-Type":"application/json"},
+    body:JSON.stringify({
+      model: process.env.OPENCODE_TEST_MODEL || "inkling-2-small-free",
+      messages:[{role:"user",content:"Respond exactly BRIDGE_TEST_OK"}],stream:false,
+    }),
+    signal:AbortSignal.timeout(115000),
   });
-  assert.equal(limited.status,429,"server must preserve actual upstream Free quota exhaustion");
-  const obj=await limited.json();
-  assert.match(obj.error.message,/quota is exhausted/i);
-  assert.ok(obj.retryAfterMs>0,"native cooldown must expose an expiry");
-  console.log("QA_OPEN_CODE_NATIVE quota_guard_http429=PASS no_provider_request=PASS");
- } else {
-  console.log("QA_OPEN_CODE_NATIVE quota_available=YES infer_test_skipped_to_avoid_unnecessary_usage");
+  const body = await resp.json();
+  console.log("INFER_HTTP",resp.status,"CHOICES",body.choices?.length||0,
+    "ERROR",String(body.error?.message||"").slice(0,180));
+  assert.equal(resp.status,200,"CLI-backed completion should succeed");
+  assert.ok(body.choices?.[0]?.message?.content?.trim(),"assistant text is required");
+  console.log("INFER_TEXT",body.choices[0].message.content.slice(0,120));
  }
  console.log("QA_OPEN_CODE_NATIVE auth401=PASS health200=PASS official_v2_ready=PASS secrets_private=PASS");
 })().catch(e=>{console.error("QA_NATIVE_FAILURE",e.message);process.exitCode=1;});

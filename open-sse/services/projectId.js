@@ -8,6 +8,7 @@
  */
 
 import { CLOUD_CODE_API, LOAD_CODE_ASSIST_HEADERS, ANTIGRAVITY_LOAD_CODE_ASSIST_HEADERS, LOAD_CODE_ASSIST_METADATA } from "../config/appConstants.js";
+import { isUnofficialAntigravityProxyEnabled } from "../providers/shared.js";
 
 // ─── Cache ────────────────────────────────────────────────────────────────────
 // connectionId -> { projectId: string, fetchedAt: number }
@@ -84,6 +85,7 @@ startCacheCleanup();
  * @returns {Promise<string|null>} Real project ID or null
  */
 export async function getProjectIdForConnection(connectionId, accessToken, provider = "gemini-cli") {
+    if (provider === "antigravity" && !isUnofficialAntigravityProxyEnabled()) return null;
     if (!connectionId || !accessToken) return null;
 
     // Return cached value if still fresh

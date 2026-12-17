@@ -11,7 +11,7 @@ export async function GET(request){
    onlyRanked:q.get("ranked")==="true",limit:q.get("limit")||100,offset:q.get("offset")||0,q:q.get("q")||"",
    concurrency:q.get("concurrency")||1,maxOutputTokens:q.get("maxOutputTokens")||128,protocol:q.get("protocol")||"chat"});
   if(q.get("format")==="csv"){
-   const cols=["modelId","profile","score","scoreStatus","attempts","successes","successRate","ttftP50Ms","outputTps","latencyP95Ms","estimatedCostUsd","confidence","version","updatedAt"];
+   const cols=["modelId","profile","score","scoreStatus","attempts","successes","successRate","qualityAccuracy","qualityCaseCount","ttftP50Ms","outputTps","latencyP95Ms","estimatedCostUsd","confidence","version","updatedAt"];
    const lines=[cols.join(","),...body.rows.map(row=>cols.map(c=>esc(row[c])).join(","))];
    return new Response(lines.join("\n")+"\n",{headers:{...privateHeaders,"Content-Type":"text/csv; charset=utf-8",
     "Content-Disposition":'attachment; filename="toprouter-benchmark.csv"',"X-Content-Type-Options":"nosniff"}});

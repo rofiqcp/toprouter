@@ -1,3 +1,4 @@
+import { resultRows } from "../../lib/db/queryResults.js";
 /**
  * P2.1 routing decisions: bounded, privacy-safe health observations.
  * Starts in shadow mode; live routing can only change with explicit opt-in.
@@ -183,14 +184,14 @@ export async function warmHistoricalRoutingHealth() {
   hydrationStarted=true;
   hydrationPromise=(async()=>{
     try {
-      const { getAdapter } = await import("../../lib/db/driver.js");
-      const db=await getAdapter();
+      const { getDatabase } = await import("../../lib/db/driver.js");
+      const db=await getDatabase();
       const cutoff=new Date(now()-20*60_000).toISOString();
-      const rows=await db.all(
+      const rows=await db.query(
         "SELECT id, provider, model, connectionId, status, data FROM requestDetails "+
-        "WHERE timestamp >= ? AND status IN ('success','error') ORDER BY timestamp DESC LIMIT 150",
+        "WHERE timestamp >= $1 AND status IN ('success','error') ORDER BY timestamp DESC LIMIT 150",
         [cutoff]
-      );
+      ).then(resultRows);
       for (const row of [...rows].reverse()) {
         try {
           const data=typeof row.data==="string"?JSON.parse(row.data):row.data||{};

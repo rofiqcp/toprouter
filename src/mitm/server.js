@@ -1,4 +1,6 @@
 const https = require("https");
+const http = require("http");
+const net = require("net");
 const http2 = require("http2");
 const tls = require("tls");
 const fs = require("fs");
@@ -12,7 +14,10 @@ const { DATA_DIR, MITM_DIR } = require("./paths");
 const { generateCert, getCertForDomain } = require("./cert/generate");
 const { getMitmAlias } = require("./dbReader");
 const { applyAntigravityIdeVersionOverride } = require("./antigravityIdeVersion");
-const LOCAL_PORT = 443;
+// On hosts already serving HTTPS through nginx, use a dedicated local TLS port.
+// A loopback CONNECT proxy lets IDE clients reach it without taking over port 443.
+const LOCAL_PORT = Number(process.env.MITM_PORT || 443);
+const CONNECT_PORT = Number(process.env.MITM_PROXY_PORT || 0);
 const IS_WIN = process.platform === "win32";
 const ENABLE_FILE_LOG = IS_DEV;
 
@@ -22,9 +27,9 @@ const INTERNAL_REQUEST_HEADER = { name: "x-request-source", value: "local" };
 
 // Host rewrite for upstream forward: PROD cloudcode-pa is rate-limited (429),
 // daily-cloudcode-pa (dev endpoint) accepts same body+token. Same trick as open-sse.
-const HOST_REWRITE = {
-  "cloudcode-pa.googleapis.com": "daily-cloudcode-pa.googleapis.com",
-};
+// Never redirect official Antigravity production traffic to an internal
+// development host. Native IDE requests must retain their original endpoint.
+const HOST_REWRITE = {};
 
 const handlers = {
   antigravity: require("./handlers/antigravity"),
@@ -40,6 +45,11 @@ let rootCAPem;
 
 function sniCallback(servername, cb) {
   try {
+    // Refuse to forge TLS certificates for official Antigravity domains.
+    // Official traffic must use the opaque CONNECT tunnel, not the HTTPS MITM.
+    if (getToolForHost(servername) === "antigravity" && process.env.ALLOW_UNOFFICIAL_ANTIGRAVITY_PROXY !== "true") {
+      return cb(new Error("Antigravity TLS interception is disabled for account protection"));
+    }
     if (certCache.has(servername)) return cb(null, certCache.get(servername));
     const certData = getCertForDomain(servername);
     if (!certData) return cb(new Error(`Failed to generate cert for ${servername}`));
@@ -296,7 +306,7 @@ const server = https.createServer(sslOptions, async (req, res) => {
   try {
     if (req.url === "/_mitm_health") {
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ ok: true, pid: process.pid }));
+      res.end(JSON.stringify({ ok: true, pid: process.pid, tlsPort: LOCAL_PORT, proxyPort: CONNECT_PORT || null }));
       return;
     }
 
@@ -310,6 +320,9 @@ const server = https.createServer(sslOptions, async (req, res) => {
 
     const tool = getToolForHost(req.headers.host);
     if (!tool) return passthrough(req, res, bodyBuffer);
+    // Official Antigravity traffic must never be translated or sent through
+    // TopRouter. The CONNECT listener above tunnels it end-to-end instead.
+    if (tool === "antigravity") return passthrough(req, res, bodyBuffer);
 
     // Kiro IDE posts chat to `/` with x-amz-target (not path /generateAssistantResponse)
     if (!isChatRequest(tool, req)) return passthrough(req, res, bodyBuffer);
@@ -372,10 +385,68 @@ function killPort(port) {
   }
 }
 
-// Do not kill every listener on port 443: nginx may legitimately own 443 on
-// non-loopback interfaces. The loopback-only bind below fails safely with EADDRINUSE.
+// A loopback-only HTTP CONNECT proxy avoids competing with nginx on public :443.
+// Only explicitly supported IDE hosts are decrypted; all other HTTPS tunnels
+// are relayed unchanged. This proxy never exposes a listener to the LAN.
+const connectProxy = CONNECT_PORT > 0 ? http.createServer((req, res) => {
+  res.writeHead(405, { "Content-Type": "text/plain" });
+  res.end("CONNECT only");
+}) : null;
 
-server.listen(LOCAL_PORT, "127.0.0.1", () => log(`🚀 Server ready on 127.0.0.1:${LOCAL_PORT}`));
+if (connectProxy) {
+  connectProxy.on("connect", async (req, clientSocket, head) => {
+    const match = /^([a-zA-Z0-9.-]+):(\d{1,5})$/.exec(req.url || "");
+    const host = match?.[1]?.toLowerCase();
+    const port = Number(match?.[2]);
+    if (!host || port !== 443 || host === "localhost" || !host.includes(".") || /^\d+(?:\.\d+){3}$/.test(host)) {
+      clientSocket.end("HTTP/1.1 403 Forbidden\r\n\r\n");
+      return;
+    }
+    // An official Antigravity login may not be routed through a third-party
+    // model gateway. Use an opaque TLS tunnel and public DNS, never decrypt
+    // or rewrite its request headers, prompts, tokens, or client identity.
+    const clientTool = getToolForHost(host);
+    const intercept = clientTool !== "antigravity" && !!clientTool;
+    let destination;
+    try {
+      destination = clientTool === "antigravity"
+        ? { host: await resolveTargetIP(host), port }
+        : intercept ? { host: "127.0.0.1", port: LOCAL_PORT } : { host, port };
+    } catch (error) {
+      err(`CONNECT DNS failed for ${host}: ${error.message}`);
+      clientSocket.end("HTTP/1.1 502 Bad Gateway\r\n\r\n");
+      return;
+    }
+    const upstream = net.connect(destination);
+    let connected = false;
+    upstream.once("connect", () => {
+      connected = true;
+      clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      if (head?.length) upstream.write(head);
+      clientSocket.pipe(upstream);
+      upstream.pipe(clientSocket);
+    });
+    upstream.on("error", () => {
+      if (!connected && !clientSocket.destroyed) clientSocket.end("HTTP/1.1 502 Bad Gateway\r\n\r\n");
+      else clientSocket.destroy();
+    });
+    clientSocket.on("error", () => upstream.destroy());
+    clientSocket.on("close", () => upstream.destroy());
+    upstream.on("close", () => clientSocket.destroy());
+  });
+  connectProxy.on("error", (e) => {
+    err(`CONNECT proxy port ${CONNECT_PORT}: ${e.message}`);
+    process.exit(1);
+  });
+}
+
+server.listen(LOCAL_PORT, "127.0.0.1", () => {
+  log(`🚀 Server ready on 127.0.0.1:${LOCAL_PORT}`);
+  try { fs.writeFileSync(path.join(MITM_DIR, ".mitm.pid"), String(process.pid)); }
+  catch (e) { err(`Failed to persist MITM PID: ${e.message}`); }
+  if (connectProxy) connectProxy.listen(CONNECT_PORT, "127.0.0.1", () =>
+    log(`🚀 CONNECT proxy ready on 127.0.0.1:${CONNECT_PORT}`));
+});
 
 server.on("error", (e) => {
   if (e.code === "EADDRINUSE") err(`Port ${LOCAL_PORT} already in use`);
@@ -389,6 +460,11 @@ let isShuttingDown = false;
 const shutdown = () => {
   if (isShuttingDown) return;
   isShuttingDown = true;
+  // Remove only our PID marker; another MITM process may already own it.
+  try {
+    const pidPath = path.join(MITM_DIR, ".mitm.pid");
+    if (fs.readFileSync(pidPath, "utf8").trim() === String(process.pid)) fs.unlinkSync(pidPath);
+  } catch { /* no matching PID marker */ }
   // Strip tool hosts from /etc/hosts so other apps aren't broken after exit
   removeAllDNSEntriesSync();
   const forceExit = setTimeout(() => process.exit(0), 1500);

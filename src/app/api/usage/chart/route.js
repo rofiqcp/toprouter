@@ -5,7 +5,7 @@ const VALID_PERIODS = new Set(["today", "24h", "7d", "30d", "60d"]);
 
 // In-memory cache (per server instance) so thousands of dashboard users don't
 // all hit Postgres at once. 60s TTL is plenty for usage analytics.
-const CHART_CACHE_TTL_MS = 60 * 1000;
+const CHART_CACHE_TTL_MS = 5 * 1000;
 const chartCache = new Map();
 
 export async function GET(request) {
@@ -19,7 +19,7 @@ export async function GET(request) {
 
     const now = Date.now();
     const cached = chartCache.get(period);
-    if (cached && now - cached.ts < CHART_CACHE_TTL_MS) {
+    if (searchParams.get("fresh") !== "1" && cached && now - cached.ts < CHART_CACHE_TTL_MS) {
       return NextResponse.json(cached.data);
     }
 

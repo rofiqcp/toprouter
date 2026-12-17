@@ -1,3 +1,5 @@
+import { withRequestAdmission } from "@/sse/services/requestAdmission.js";
+import { enforceKeyTarget } from "@/sse/services/keyPolicy.js";
 import { handleChat } from "@/sse/handlers/chat.js";
 import {
   clearAccountError,
@@ -9,6 +11,7 @@ import { getSettings } from "@/lib/localDb";
 import { PROVIDER_MODELS } from "@/shared/constants/models";
 import { GEMINI_NATIVE_TTS_FETCH_TIMEOUT_MS } from "open-sse/config/runtimeConfig.js";
 import { initTranslators } from "open-sse/translator/index.js";
+import { getKeyAccessContext, enforceKeyAccessResolved } from "@/sse/services/keyAccess.js";
 
 let initialized = false;
 const GEMINI_NATIVE_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models";
@@ -50,7 +53,11 @@ export async function OPTIONS() {
  * The upstream handleChat returns OpenAI SSE format; we transform it to
  * Gemini SSE format on the fly via transformOpenAISSEToGeminiSSE().
  */
-export async function POST(request, { params }) {
+export async function POST(request, context) {
+  return withRequestAdmission(request, scoped=>handleGeminiPost(scoped,context));
+}
+
+async function handleGeminiPost(request, { params }) {
   await ensureInitialized();
 
   try {
@@ -85,6 +92,8 @@ export async function POST(request, { params }) {
     const body = await request.json();
 
     if (isGeminiNativeTtsRequest(model, body)) {
+      const policyError = await enforceKeyTarget(request, "model:gemini/" + normalizeGeminiNativeModel(model), "exact");
+      if (policyError) return policyError;
       return await forwardGeminiNativeRequest(request, body, model, action);
     }
 
@@ -101,6 +110,7 @@ export async function POST(request, { params }) {
       method: "POST",
       headers: request.headers,
       body: JSON.stringify(convertedBody),
+      signal: request.signal,
     });
 
     const response = await handleChat(newRequest);
@@ -243,6 +253,11 @@ async function forwardGeminiNativeRequest(request, body, model, action) {
   if (!GEMINI_NATIVE_MODEL_PATTERN.test(modelId)) {
     return Response.json({ error: { message: "Invalid model" } }, { status: 400 });
   }
+
+  // Per-key access control: this path calls Gemini directly (not via handleChat),
+  // so restricted keys are checked here, before any credential lookup.
+  const keyAccessDenied = await enforceKeyAccessResolved(await getKeyAccessContext(request), model, "gemini", modelId);
+  if (keyAccessDenied) return keyAccessDenied;
   const excludeConnectionIds = new Set();
   const bodyText = JSON.stringify(body);
   let lastError = null;

@@ -5,8 +5,8 @@ export default {
   name: "initial",
   async up(db) {
     for (const [name, def] of Object.entries(TABLES)) {
-      await db.exec(buildCreateTableSql(name, def));
-      for (const idx of def.indexes || []) await db.exec(idx);
+      await db.query(buildCreateTableSql(name, def));
+      for (const idx of def.indexes || []) await db.query(idx);
     }
   },
 };

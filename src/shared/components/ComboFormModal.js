@@ -4,6 +4,7 @@ import { useState, useEffect } from "react";
 import Modal from "./Modal";
 import Input from "./Input";
 import Button from "./Button";
+import { TokenLimitsFields } from "./TokenLimitsModal";
 import ModelSelectModal from "./ModelSelectModal";
 
 const VALID_NAME_REGEX = /^[a-zA-Z0-9_.\-]+$/;
@@ -56,6 +57,7 @@ export default function ComboFormModal({ isOpen, combo, onClose, onSave, activeP
     ? (forcePrefix && combo.name.startsWith(forcePrefix) ? combo.name.slice(forcePrefix.length) : combo.name)
     : "";
   const [name, setName] = useState(initialName);
+  const [tokenLimits, setTokenLimits] = useState(combo?.tokenLimits || {});
   const [models, setModels] = useState(combo?.models || []);
   const [showModelSelect, setShowModelSelect] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -102,7 +104,7 @@ export default function ComboFormModal({ isOpen, combo, onClose, onSave, activeP
   const handleSave = async () => {
     if (!validateName(name)) return;
     setSaving(true);
-    await onSave({ name: forcePrefix + name.trim(), models });
+    await onSave({ name: forcePrefix + name.trim(), models, ...(!kindFilter || kindFilter.includes("llm") ? { tokenLimits } : {}) });
     setSaving(false);
   };
 
@@ -132,6 +134,7 @@ export default function ComboFormModal({ isOpen, combo, onClose, onSave, activeP
           </div>
 
           <div>
+            {(!kindFilter || kindFilter.includes("llm")) && <TokenLimitsFields combo value={tokenLimits} onChange={setTokenLimits} effective={combo?.effectiveTokenLimits} />}
             <label className="text-sm font-medium mb-1.5 block">Models</label>
             {models.length === 0 ? (
               <div className="text-center py-4 border border-dashed border-black/10 dark:border-white/10 rounded-lg bg-black/[0.01] dark:bg-white/[0.01]">
@@ -169,6 +172,14 @@ export default function ComboFormModal({ isOpen, combo, onClose, onSave, activeP
       {showModelSelect && (
         <ModelSelectModal isOpen={showModelSelect} onClose={() => setShowModelSelect(false)}
           onSelect={handleAddModel} onDeselect={handleDeselectModel}
+          onSelectBatch={(items) => {
+            const vals = items.map((m) => m?.value || m?.name || m).filter(Boolean);
+            setModels((prev) => [...new Set([...prev, ...vals])]);
+          }}
+          onDeselectBatch={(items) => {
+            const vals = new Set(items.map((m) => m?.value || m?.name || m).filter(Boolean));
+            setModels((prev) => prev.filter((m) => !vals.has(m)));
+          }}
           activeProviders={activeProviders} modelAliases={modelAliases}
           title="Add Model to Combo" kindFilter={kindFilter}
           addedModelValues={models} closeOnSelect={false} />

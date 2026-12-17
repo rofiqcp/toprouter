@@ -1,6 +1,7 @@
 import { register } from "../index.js";
 import { FORMATS } from "../formats.js";
 import { GEMINI_ROLE, OPENAI_FINISH, GEMINI_FINISH } from "../schema/index.js";
+import { extractReasoningText } from "../concerns/reasoning.js";
 
 // Convert OpenAI SSE chunk to Antigravity SSE format
 // Real Antigravity format:
@@ -27,9 +28,13 @@ export function openaiToAntigravityResponse(chunk, state) {
 
   const parts = [];
 
-  // Thinking/reasoning → thought part
-  if (delta.reasoning_content) {
-    parts.push({ thought: true, text: delta.reasoning_content });
+  // Thinking/reasoning → thought part (reasoning_content, plus the vendor
+  // aliases `reasoning` / `reasoning_details[]` some lanes — OpenCode Free's
+  // MiMo route — stream instead; same extraction the Claude/Responses
+  // translators use, so an alias-only chunk is not dropped as empty)
+  const reasoningText = extractReasoningText(delta);
+  if (reasoningText) {
+    parts.push({ thought: true, text: reasoningText });
   }
 
   // Text content
@@ -117,6 +122,89 @@ export function openaiToAntigravityResponse(chunk, state) {
   }
 
   return { response };
+}
+
+// Non-streaming Chat Completions must also return Cloud Code's response envelope.
+// A JSON chat.completion is not directly understood by the Antigravity IDE.
+export function openaiChatCompletionToAntigravityResponse(completion) {
+  const choice = completion?.choices?.[0];
+  if (!choice) return completion;
+  const message = choice.message || {};
+  const parts = [];
+  const reasoning = message.reasoning_content || message.reasoning;
+  if (typeof reasoning === "string" && reasoning) parts.push({ text: reasoning, thought: true });
+  const contentText = typeof message.content === "string"
+    ? message.content
+    : Array.isArray(message.content)
+      ? message.content.filter(p => p?.type === "text").map(p => p.text || "").join("")
+      : "";
+  if (contentText) parts.push({ text: contentText });
+  for (const tc of message.tool_calls || []) {
+    const fn = tc.function || {};
+    let args = {};
+    try { args = typeof fn.arguments === "string" ? JSON.parse(fn.arguments) : fn.arguments || {}; }
+    catch { args = {}; }
+    parts.push({ functionCall: { name: fn.name || tc.name || "", args } });
+  }
+  if (!parts.length) parts.push({ text: "" });
+  const reason = { stop: "STOP", length: "MAX_TOKENS", tool_calls: "STOP", content_filter: "SAFETY" }[choice.finish_reason] || "STOP";
+  const response = {
+    candidates: [{ content: { role: GEMINI_ROLE.MODEL, parts }, finishReason: reason }],
+    modelVersion: completion.model || "",
+    responseId: completion.id || "",
+  };
+  if (completion.usage) {
+    const usage = completion.usage;
+    response.usageMetadata = {
+      promptTokenCount: usage.prompt_tokens || 0,
+      candidatesTokenCount: usage.completion_tokens || 0,
+      totalTokenCount: usage.total_tokens || 0,
+    };
+    const thoughts = usage.completion_tokens_details?.reasoning_tokens;
+    if (thoughts) response.usageMetadata.thoughtsTokenCount = thoughts;
+  }
+  return { response };
+}
+
+// OpenAI Responses targets (Codex and related providers) return output items,
+// not Chat Completions choices. Adapt them back to native Antigravity JSON.
+export function openaiResponsesToAntigravityResponse(response) {
+  if (!Array.isArray(response?.output)) return response;
+  const textParts = [];
+  const thoughts = [];
+  const toolCalls = [];
+  for (const item of response.output) {
+    if (item.type === "message") {
+      for (const part of item.content || []) {
+        if (typeof part?.text === "string") textParts.push(part.text);
+      }
+    } else if (item.type === "reasoning") {
+      for (const part of item.summary || []) {
+        if (typeof part?.text === "string") thoughts.push(part.text);
+      }
+    } else if (item.type === "function_call" || item.type === "custom_tool_call") {
+      toolCalls.push({ function: { name: item.name || "", arguments: item.arguments || item.input || "{}" } });
+    }
+  }
+  const completion = {
+    id: response.id || "",
+    model: response.model || "",
+    choices: [{
+      finish_reason: toolCalls.length ? "tool_calls" : "stop",
+      message: {
+        role: "assistant",
+        content: textParts.join(""),
+        ...(thoughts.length ? { reasoning_content: thoughts.join("\n") } : {}),
+        ...(toolCalls.length ? { tool_calls: toolCalls } : {}),
+      },
+    }],
+    usage: {
+      prompt_tokens: response.usage?.input_tokens || 0,
+      completion_tokens: response.usage?.output_tokens || 0,
+      total_tokens: response.usage?.total_tokens || 0,
+    },
+  };
+  return openaiChatCompletionToAntigravityResponse(completion);
 }
 
 // Register

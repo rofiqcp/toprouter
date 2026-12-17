@@ -1,5 +1,6 @@
 "use client";
 
+import { fetchDashboardSettings } from "@/shared/utils/fetchDashboardSettings";
 import { useState, useEffect, useRef } from "react";
 import { Card, Button, Toggle, Input } from "@/shared/components";
 import Modal, { ConfirmModal } from "@/shared/components/Modal";
@@ -88,8 +89,7 @@ export default function ProfilePage() {
   }, []);
 
   useEffect(() => {
-    fetch("/api/settings")
-      .then((res) => res.json())
+    fetchDashboardSettings()
       .then((data) => {
         setSettings(data);
         setOidcForm({
@@ -802,8 +802,8 @@ export default function ProfilePage() {
           <div className="flex flex-col gap-3 pt-4 border-t border-border">
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between p-3 rounded-lg bg-bg border border-border gap-2">
               <div>
-                <p className="font-medium text-sm sm:text-base">Database Location</p>
-                <p className="text-xs sm:text-sm text-text-muted font-mono break-all">~/.toprouter/db/data.sqlite</p>
+                <p className="font-medium text-sm sm:text-base">Database engine</p>
+                <p className="text-xs sm:text-sm text-text-muted font-mono break-all">PostgreSQL (server-managed)</p>
               </div>
             </div>
             <div className="flex flex-col sm:flex-row gap-2">
@@ -814,7 +814,7 @@ export default function ProfilePage() {
                 loading={dbLoading}
                 className="w-full sm:w-auto"
               >
-                Download Backup
+                Export Configuration
               </Button>
               <Button
                 variant="outline"

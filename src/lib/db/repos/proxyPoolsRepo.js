@@ -1,5 +1,6 @@
+import { firstRow, resultRows, withTransaction } from "../queryResults.js";
 import { v4 as uuidv4 } from "uuid";
-import { getAdapter } from "../driver.js";
+import { getDatabase } from "../driver.js";
 import { parseJson, stringifyJson } from "../helpers/jsonCol.js";
 
 function rowToPool(row) {
@@ -29,35 +30,31 @@ function poolToRow(p) {
 
 async function upsert(db, p) {
   const r = poolToRow(p);
-  await db.run(
-    `INSERT INTO proxyPools(id, isActive, testStatus, data, createdAt, updatedAt)
-     VALUES(?, ?, ?, ?, ?, ?)
-     ON CONFLICT(id) DO UPDATE SET
-       isActive=excluded.isActive, testStatus=excluded.testStatus,
-       data=excluded.data, updatedAt=excluded.updatedAt`,
+  await db.query(
+    "INSERT INTO proxypools(id, isActive, testStatus, data, createdAt, updatedAt)\n     VALUES($1, $2, $3, $4, $5, $6)\n     ON CONFLICT(id) DO UPDATE SET\n       isActive=excluded.isActive, testStatus=excluded.testStatus,\n       data=excluded.data, updatedAt=excluded.updatedAt",
     [r.id, r.isActive, r.testStatus, r.data, r.createdAt, r.updatedAt]
   );
 }
 
 export async function getProxyPools(filter = {}) {
-  const db = await getAdapter();
+  const db = await getDatabase();
   const where = [];
   const params = [];
-  if (filter.isActive !== undefined) { where.push("isActive = ?"); params.push(filter.isActive ? 1 : 0); }
-  if (filter.testStatus) { where.push("testStatus = ?"); params.push(filter.testStatus); }
+  if (filter.isActive !== undefined) { where.push("isActive = $" + (params.length + 1)); params.push(filter.isActive ? 1 : 0); }
+  if (filter.testStatus) { where.push("testStatus = $" + (params.length + 1)); params.push(filter.testStatus); }
   const sql = `SELECT * FROM proxyPools${where.length ? ` WHERE ${where.join(" AND ")}` : ""}`;
-  const list = (await db.all(sql, params)).map(rowToPool);
+  const list = (await db.query(sql, params).then(resultRows)).map(rowToPool);
   list.sort((a, b) => new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0));
   return list;
 }
 
 export async function getProxyPoolById(id) {
-  const db = await getAdapter();
-  return rowToPool(await db.get(`SELECT * FROM proxyPools WHERE id = ?`, [id]));
+  const db = await getDatabase();
+  return rowToPool(await db.query("SELECT * FROM proxypools WHERE id = $1", [id]).then(firstRow));
 }
 
 export async function createProxyPool(data) {
-  const db = await getAdapter();
+  const db = await getDatabase();
   const now = new Date().toISOString();
   const pool = {
     id: data.id || uuidv4(),
@@ -78,10 +75,10 @@ export async function createProxyPool(data) {
 }
 
 export async function updateProxyPool(id, data) {
-  const db = await getAdapter();
+  const db = await getDatabase();
   let result = null;
-  await db.transaction(async (tx) => {
-    const row = await tx.get(`SELECT * FROM proxyPools WHERE id = ?`, [id]);
+  await withTransaction(db, async (tx) => {
+    const row = await tx.query("SELECT * FROM proxypools WHERE id = $1", [id]).then(firstRow);
     if (!row) return;
     const merged = { ...rowToPool(row), ...data, updatedAt: new Date().toISOString() };
     await upsert(tx, merged);
@@ -91,13 +88,13 @@ export async function updateProxyPool(id, data) {
 }
 
 export async function deleteProxyPool(id) {
-  const db = await getAdapter();
+  const db = await getDatabase();
   let removed = null;
-  await db.transaction(async (tx) => {
-    const row = await tx.get(`SELECT * FROM proxyPools WHERE id = ?`, [id]);
+  await withTransaction(db, async (tx) => {
+    const row = await tx.query("SELECT * FROM proxypools WHERE id = $1", [id]).then(firstRow);
     if (!row) return;
     removed = rowToPool(row);
-    await tx.run(`DELETE FROM proxyPools WHERE id = ?`, [id]);
+    await tx.query("DELETE FROM proxypools WHERE id = $1", [id]);
   });
   return removed;
 }

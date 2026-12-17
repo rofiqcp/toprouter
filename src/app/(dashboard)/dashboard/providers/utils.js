@@ -1,3 +1,10 @@
+export const LEGACY_CODEBUDDY = ["codebuddy-cn", "codebuddy-intl"];
+
+export function matchesProviderConnection(providerId, connection) {
+  return connection.provider === providerId ||
+    (providerId === "codebuddy" && LEGACY_CODEBUDDY.includes(connection.provider));
+}
+
 export const STATUS_FILTER_OPTIONS = [
   { value: "all", label: "All" },
   { value: "active", label: "Active" },

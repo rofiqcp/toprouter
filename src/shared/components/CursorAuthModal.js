@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import PropTypes from "prop-types";
 import { Modal, Button, Input } from "@/shared/components";
 
@@ -16,16 +16,23 @@ export default function CursorAuthModal({ isOpen, onSuccess, onClose }) {
   const [autoDetecting, setAutoDetecting] = useState(false);
   const [autoDetected, setAutoDetected] = useState(false);
   const [windowsManual, setWindowsManual] = useState(false);
+  const [localHost, setLocalHost] = useState(false);
+  const detection = useRef(null);
 
   const runAutoDetect = async () => {
+    if (!localHost || detection.current) return;
+    const controller = new AbortController();
+    detection.current = controller;
     setAutoDetecting(true);
     setError(null);
     setAutoDetected(false);
     setWindowsManual(false);
 
     try {
-      const res = await fetch("/api/oauth/cursor/auto-import");
+      const res = await fetch("/api/oauth/cursor/auto-import", { cache: "no-store", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(25000)]) });
       const data = await res.json();
+      if (controller.signal.aborted) return;
+      if (!res.ok) throw new Error(data.error || "Local auto-detection failed");
 
       if (data.found) {
         setAccessToken(data.accessToken);
@@ -37,16 +44,20 @@ export default function CursorAuthModal({ isOpen, onSuccess, onClose }) {
         setError(data.error || "Could not auto-detect tokens");
       }
     } catch (err) {
-      setError("Failed to auto-detect tokens");
+      if (!controller.signal.aborted) setError("Local auto-detection failed. Enter credentials manually.");
     } finally {
-      setAutoDetecting(false);
+      if (detection.current === controller) { detection.current = null; setAutoDetecting(false); }
     }
   };
 
-  // Auto-detect tokens when modal opens
+  // Local-only endpoint: never auto-read a server IDE session when the
+  // dashboard is opened through a tunnel or remote browser.
   useEffect(() => {
     if (!isOpen) return;
-    runAutoDetect();
+    setLocalHost(["localhost", "127.0.0.1", "[::1]", "::1"].includes(window.location.hostname));
+    setAccessToken(""); setMachineId(""); setError(null);
+    setAutoDetected(false); setWindowsManual(false); setAutoDetecting(false);
+    return () => { detection.current?.abort(); detection.current = null; };
   }, [isOpen]);
 
   const handleImportToken = async () => {
@@ -131,11 +142,9 @@ export default function CursorAuthModal({ isOpen, onSuccess, onClose }) {
                   </p>
                 </div>
                 <p className="text-xs text-amber-700 dark:text-amber-300">
-                  Make sure Cursor IDE has been opened at least once, then click <strong>Retry</strong>. If the problem persists, paste your tokens manually below.
+                  Open Cursor on the TopRouter host, then retry, or enter your own credentials manually.
                 </p>
-                <Button onClick={runAutoDetect} variant="outline" fullWidth>
-                  Retry
-                </Button>
+                {localHost && <Button onClick={runAutoDetect} variant="outline" fullWidth>Retry local detection</Button>}
               </div>
             )}
 
@@ -145,42 +154,43 @@ export default function CursorAuthModal({ isOpen, onSuccess, onClose }) {
                 <div className="flex gap-2">
                   <span className="material-symbols-outlined text-blue-600 dark:text-blue-400">info</span>
                   <p className="text-sm text-blue-800 dark:text-blue-200">
-                    Cursor IDE not detected. Please paste your tokens manually.
+                    {localHost ? "Enter your own Cursor credentials or explicitly detect them on this host." : "Remote dashboard: enter your own Cursor credentials. Automatic detection is available only on the local TopRouter host."}
                   </p>
                 </div>
               </div>
             )}
 
+            {localHost && !autoDetected && !windowsManual && <Button onClick={runAutoDetect} variant="outline" fullWidth>Detect on this host</Button>}
+
             {/* Access Token Input */}
             <div>
-              <label className="block text-sm font-medium mb-2">
+              <label htmlFor="cursor-access-token" className="block text-sm font-medium mb-2">
                 Access Token <span className="text-red-500">*</span>
               </label>
-              <textarea
+              <input id="cursor-access-token" type="password" autoComplete="off" spellCheck={false}
                 value={accessToken}
                 onChange={(e) => setAccessToken(e.target.value)}
-                placeholder="Access token will be auto-filled..."
-                rows={3}
+                placeholder="Enter access token"
                 className="w-full px-3 py-2 text-sm font-mono border border-border rounded-lg bg-background focus:outline-none focus:border-primary resize-none"
               />
             </div>
 
             {/* Machine ID Input */}
             <div>
-              <label className="block text-sm font-medium mb-2">
+              <label htmlFor="cursor-machine-id" className="block text-sm font-medium mb-2">
                 Machine ID <span className="text-red-500">*</span>
               </label>
-              <Input
+              <Input id="cursor-machine-id"
                 value={machineId}
                 onChange={(e) => setMachineId(e.target.value)}
-                placeholder="Machine ID will be auto-filled..."
+                placeholder="Enter machine ID"
                 className="font-mono text-sm"
               />
             </div>
 
             {/* Error Display */}
             {error && (
-              <div className="bg-red-50 dark:bg-red-900/20 p-3 rounded-lg border border-red-200 dark:border-red-800">
+              <div role="alert" className="bg-red-50 dark:bg-red-900/20 p-3 rounded-lg border border-red-200 dark:border-red-800">
                 <p className="text-sm text-red-600 dark:text-red-400">{error}</p>
               </div>
             )}

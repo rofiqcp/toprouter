@@ -1,6 +1,7 @@
-import { getAdapter } from "../driver.js";
+import { firstRow, withTransaction } from "../queryResults.js";
+import { getDatabase } from "../driver.js";
 import { parseJson, stringifyJson } from "../helpers/jsonCol.js";
-import { makeKv } from "../helpers/kvStore.js";
+import { makeKv, lockKv } from "../helpers/kvStore.js";
 
 const aliasKv = makeKv("modelAliases");
 const customKv = makeKv("customModels");
@@ -31,27 +32,35 @@ export async function getCustomModels() {
 
 // Atomic upsert inside transaction to prevent duplicate races.
 // Re-adding an existing model updates caps/name without resetting omitted fields.
-export async function addCustomModel({ providerAlias, id, type = "llm", name, caps }) {
+export async function addCustomModel({ providerAlias, id, type = "llm", name, caps, transport, upstreamModelId, tokenLimits, reportedTokenLimits }) {
   const k = customKey(providerAlias, id, type);
-  const db = await getAdapter();
+  const cleanTransport = typeof transport === "string" && transport.trim() ? transport.trim() : null;
+  const cleanUpstream = typeof upstreamModelId === "string" && upstreamModelId.trim() ? upstreamModelId.trim() : null;
+  const db = await getDatabase();
   let added = false;
-  await db.transaction(async (tx) => {
-    const row = await tx.get(`SELECT value FROM kv WHERE scope = 'customModels' AND key = ?`, [k]);
+  await withTransaction(db, async (tx) => {
+    await lockKv(tx, "customModels", k);
+    const row = await tx.query("SELECT value FROM kv WHERE scope = 'customModels' AND key = $1", [k]).then(firstRow);
     if (row) {
       const prev = parseJson(row.value) || {};
-      const next = { ...prev, ...(name ? { name } : {}), ...(caps ? { caps } : {}) };
-      await tx.run(`UPDATE kv SET value = ? WHERE scope = 'customModels' AND key = ?`, [stringifyJson(next), k]);
+      const next = { ...prev, ...(tokenLimits !== undefined ? { tokenLimits } : {}), ...(reportedTokenLimits && Object.keys(reportedTokenLimits).length ? { reportedTokenLimits: { ...prev.reportedTokenLimits, ...reportedTokenLimits } } : {}), ...(name ? { name } : {}), ...(caps ? { caps } : {}), ...(cleanTransport ? { transport: cleanTransport } : {}), ...(cleanUpstream ? { upstreamModelId: cleanUpstream } : {}) };
+      await tx.query("UPDATE kv SET value = $1 WHERE scope = 'customModels' AND key = $2", [stringifyJson(next), k]);
       return;
     }
-    const value = stringifyJson({ providerAlias, id, type, name: name || id, ...(caps ? { caps } : {}) });
-    await tx.run(`INSERT INTO kv(scope, key, value) VALUES('customModels', ?, ?)`, [k, value]);
+    const value = stringifyJson({ providerAlias, id, type, name: name || id, ...(tokenLimits !== undefined ? { tokenLimits } : {}), ...(reportedTokenLimits && Object.keys(reportedTokenLimits).length ? { reportedTokenLimits } : {}), ...(caps ? { caps } : {}), ...(cleanTransport ? { transport: cleanTransport } : {}), ...(cleanUpstream ? { upstreamModelId: cleanUpstream } : {}) });
+    await tx.query("INSERT INTO kv(scope, key, value) VALUES('customModels', $1, $2)", [k, value]);
     added = true;
   });
   return added;
 }
 
 export async function deleteCustomModel({ providerAlias, id, type = "llm" }) {
-  await customKv.remove(customKey(providerAlias, id, type));
+  const db = await getDatabase();
+  const key = customKey(providerAlias, id, type);
+  await withTransaction(db, async tx => {
+    await lockKv(tx, "customModels", key);
+    await tx.query("DELETE FROM kv WHERE scope = 'customModels' AND key = $1", [key]);
+  });
 }
 
 // mitmAlias: key=toolName, value=mappings object

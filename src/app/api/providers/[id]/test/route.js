@@ -15,6 +15,8 @@ export async function POST(request, { params }) {
       valid: result.valid,
       error: result.error,
       refreshed: result.refreshed || false,
+      blocked: result.blocked === true,
+      classification: result.classification || null,
     });
   } catch (error) {
     console.log("Error testing connection:", error);

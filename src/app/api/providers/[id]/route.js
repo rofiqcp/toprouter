@@ -5,6 +5,7 @@ import {
   updateProviderConnection,
   deleteProviderConnection,
 } from "@/models";
+import { toProviderConnectionResponse, usesAwsCredentialForm } from "@/lib/providerConnectionResponse";
 
 function normalizeProxyConfig(body = {}) {
   const hasAnyProxyField =
@@ -69,14 +70,7 @@ export async function GET(request, { params }) {
       return NextResponse.json({ error: "Connection not found" }, { status: 404 });
     }
 
-    // Hide sensitive fields
-    const result = { ...connection };
-    delete result.apiKey;
-    delete result.accessToken;
-    delete result.refreshToken;
-    delete result.idToken;
-
-    return NextResponse.json({ connection: result });
+    return NextResponse.json({ connection: toProviderConnectionResponse(connection) });
   } catch (error) {
     console.log("Error fetching connection:", error);
     return NextResponse.json({ error: "Failed to fetch connection" }, { status: 500 });
@@ -135,10 +129,20 @@ export async function PUT(request, { params }) {
         proxyPoolResult.hasProxyPoolField
       )
     ) {
+      const incomingProviderSpecificData = { ...(providerSpecificData || {}) };
+      const isAwsCredential = usesAwsCredentialForm(existing.provider);
+      // The edit form cannot read the stored token back. An empty password field means
+      // keep the saved credential; null explicitly removes it.
+      if (isAwsCredential && incomingProviderSpecificData.sessionToken === "") {
+        delete incomingProviderSpecificData.sessionToken;
+      }
       updateData.providerSpecificData = {
         ...(existing.providerSpecificData || {}),
-        ...(providerSpecificData || {}),
+        ...incomingProviderSpecificData,
       };
+      if (isAwsCredential && incomingProviderSpecificData.sessionToken === null) {
+        delete updateData.providerSpecificData.sessionToken;
+      }
 
       if (proxyConfig.hasAnyProxyField) {
         updateData.providerSpecificData.connectionProxyEnabled = proxyConfig.connectionProxyEnabled;
@@ -157,14 +161,7 @@ export async function PUT(request, { params }) {
 
     const updated = await updateProviderConnection(id, updateData);
 
-    // Hide sensitive fields
-    const result = { ...updated };
-    delete result.apiKey;
-    delete result.accessToken;
-    delete result.refreshToken;
-    delete result.idToken;
-
-    return NextResponse.json({ connection: result });
+    return NextResponse.json({ connection: toProviderConnectionResponse(updated) });
   } catch (error) {
     console.log("Error updating connection:", error);
     return NextResponse.json({ error: "Failed to update connection" }, { status: 500 });
@@ -176,9 +173,40 @@ export async function DELETE(request, { params }) {
   try {
     const { id } = await params;
 
+    const existing = await getProviderConnectionById(id);
     const deleted = await deleteProviderConnection(id);
     if (!deleted) {
       return NextResponse.json({ error: "Connection not found" }, { status: 404 });
+    }
+
+    if (existing?.provider === "codebuddy" && existing.providerSpecificData?.codebuddyAccountId) {
+      try {
+        const { codebuddyAccountHome } = await import("open-sse/executors/codebuddy-local.js");
+        const { getProviderConnections } = await import("@/models");
+        const { rm } = await import("node:fs/promises");
+        const accountId = existing.providerSpecificData.codebuddyAccountId;
+        const others = await getProviderConnections({ provider: "codebuddy" });
+        if (!others.some(item => item.providerSpecificData?.codebuddyAccountId === accountId)) {
+          await rm(codebuddyAccountHome(accountId), { recursive: true, force: true });
+        }
+      } catch (error) { console.error("[codebuddy] Account cleanup failed:", error.message); }
+    }
+    // Remove only the isolated Qwen Code data belonging to this deleted account.
+    // The legacy Sirobo CLI profile and other provider connections are untouched.
+    const accountId = existing?.provider === "qwen-cli"
+      ? existing.providerSpecificData?.qwenAccountId : null;
+    if (accountId) {
+      try {
+        const { getQwenAccountHome } = await import("@/lib/oauth/qwenSubscriptionDaemon");
+        const { getProviderConnections } = await import("@/models");
+        const { rm } = await import("node:fs/promises");
+        const others = await getProviderConnections({ provider: "qwen-cli" });
+        if (!others.some(item => item.providerSpecificData?.qwenAccountId === accountId)) {
+          await rm(getQwenAccountHome(accountId), { recursive: true, force: true });
+        }
+      } catch (cleanupError) {
+        console.error("[qwen-cli] Unable to clean up deleted account data:", cleanupError?.message);
+      }
     }
 
     return NextResponse.json({ message: "Connection deleted successfully" });

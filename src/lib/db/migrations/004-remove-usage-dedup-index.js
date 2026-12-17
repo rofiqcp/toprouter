@@ -4,7 +4,7 @@ export default {
   version: 4,
   name: "remove-usage-dedup-index",
   async up(db) {
-    await db.exec(`DROP INDEX IF EXISTS idx_usage_dedup`);
+    await db.query(`DROP INDEX IF EXISTS idx_usage_dedup`);
     console.log("[migration 004] removed unsafe usage dedup index");
   },
 };

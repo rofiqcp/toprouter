@@ -1,6 +1,9 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { consumeChat } from "@/shared/utils/consumeChat";
+import { readDashboard } from "@/shared/utils/dashboardReads";
+import { buildModelGroups } from "@/shared/utils/selectableModels";
 import { Badge, Button } from "@/shared/components";
 import { getModelsByProviderId } from "@/shared/constants/models";
 import { isAnthropicCompatibleProvider, isOpenAICompatibleProvider } from "@/shared/constants/providers";
@@ -83,16 +86,6 @@ function buildUserContent(message) {
   return content.length > 0 ? content : text;
 }
 
-function readAssistantText(chunk) {
-  if (!chunk || typeof chunk !== "object") return "";
-  const choice = chunk.choices?.[0];
-  const delta = choice?.delta || {};
-  const pieces = [delta.content, choice?.message?.content, chunk.output_text, chunk.text]
-    .map(textValue)
-    .filter(Boolean);
-  return pieces[0] || "";
-}
-
 async function fileToDataUrl(file) {
   return await new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -172,29 +165,17 @@ export default function BasicChatPageClient() {
   const modelFetchBusy = useRef(new Set());
   const [loadingData, setLoadingData] = useState(true);
   const [loadError, setLoadError] = useState("");
-  const [sessions, setSessions] = useState(() => {
-    if (typeof window === "undefined") return [];
-    try {
-      const saved = safeParse(globalThis.localStorage.getItem(STORAGE_KEYS.sessions), []);
-      return Array.isArray(saved) ? saved.map((session) => ({
-        ...session,
-        messages: Array.isArray(session.messages) ? session.messages : [],
-      })) : [];
-    } catch { return []; }
-  });
-  const [activeSessionId, setActiveSessionId] = useState(() => {
-    if (typeof window === "undefined") return "";
-    return globalThis.localStorage.getItem(STORAGE_KEYS.activeSessionId) || "";
-  });
-  const [activeProviderId, setActiveProviderId] = useState(() => {
-    if (typeof window === "undefined") return "";
-    return globalThis.localStorage.getItem(STORAGE_KEYS.activeProviderId) || "";
-  });
+  const [sessions, setSessions] = useState([]);
+  const [activeSessionId, setActiveSessionId] = useState("");
+  const [activeProviderId, setActiveProviderId] = useState("");
   const [activeModelId, setActiveModelId] = useState("");
-  const [draft, setDraft] = useState(() => {
-    if (typeof window === "undefined") return "";
-    return globalThis.localStorage.getItem(STORAGE_KEYS.draft) || "";
-  });
+  const [draft, setDraft] = useState("");
+  const [keyOpen, setKeyOpen] = useState(false);
+  const [keyPresent, setKeyPresent] = useState(false);
+  const keyInput = useRef(null);
+  const historyToggle = useRef(null);
+  const scrollBox = useRef(null);
+  const follow = useRef(true);
   const [attachments, setAttachments] = useState([]);
   const [isSending, setIsSending] = useState(false);
   const [streamingMessageId, setStreamingMessageId] = useState("");
@@ -209,8 +190,20 @@ export default function BasicChatPageClient() {
   const historyMenuRef = useRef(null);
 
   useEffect(() => {
-    const animation = requestAnimationFrame(() => setIsHydrated(true));
-    return () => cancelAnimationFrame(animation);
+    const animation = requestAnimationFrame(() => {
+      try {
+        const saved = safeParse(localStorage.getItem(STORAGE_KEYS.sessions), []);
+        setSessions(Array.isArray(saved) ? saved.filter(x => x?.id).map(session => ({
+          ...session, messages: Array.isArray(session.messages) ? session.messages.map(m =>
+            m.status === "streaming" ? {...m, status:"stopped"} : m) : []
+        })) : []);
+        setActiveSessionId(localStorage.getItem(STORAGE_KEYS.activeSessionId) || "");
+        setActiveProviderId(localStorage.getItem(STORAGE_KEYS.activeProviderId) || "");
+        setDraft(localStorage.getItem(STORAGE_KEYS.draft) || "");
+      } catch { /* allow private browsing without persistence */ }
+      setIsHydrated(true);
+    });
+    return () => {cancelAnimationFrame(animation);abortRef.current?.abort();};
   }, []);
 
   useEffect(() => {
@@ -223,7 +216,7 @@ export default function BasicChatPageClient() {
       try {
         // A cold provider list can be empty even if the local model catalog is
         // healthy. Never return early; continue to the local model fallback.
-        let connections = [];
+        let connections = [], allConnections = [];
         const providerAbort = new AbortController();
         const providerTimeout = setTimeout(() => providerAbort.abort(), 4000);
         try {
@@ -232,6 +225,7 @@ export default function BasicChatPageClient() {
           });
           if (providersRes.ok) {
             const providersData = await providersRes.json().catch(() => ({}));
+            allConnections = providersData.connections || [];
             connections = Array.isArray(providersData.connections)
               ? providersData.connections.filter((connection) => connection?.isActive !== false)
               : [];
@@ -283,17 +277,33 @@ export default function BasicChatPageClient() {
 
         if (!cancelled) setProviderGroups(normalized);
 
-        // One cheap local catalog call replaces N concurrent upstream /models
-        // requests. Keep bounded choices by owner for a responsive model picker
-        // even when the gateway exposes thousands of custom models.
+        // The public inference endpoint requires an API key. For a dashboard
+        // session reuse the same authenticated catalog sources as the Combo picker.
         try {
-          const controller = new AbortController();
-          const timeout = setTimeout(() => controller.abort(), 4500);
           let catalog;
-          try {
-            const reply = await fetch("/v1/models", { cache: "no-store", signal: controller.signal });
-            if (reply.ok) catalog = await reply.json();
-          } finally { clearTimeout(timeout); }
+          if (["localhost", "127.0.0.1", "[::1]"].includes(location.hostname)) {
+            catalog = await readDashboard("/v1/models", 10000, 4500).catch(() => null);
+          }
+          if (!catalog?.data && !cancelled) {
+            const local = url => readDashboard(url, 10000, 4000).catch(() => ({}));
+            const [list, custom, disabled, nodes, aliases] = await Promise.all([
+              local("/api/combos"), local("/api/models/custom"), local("/api/models/disabled"),
+              local("/api/provider-nodes"), local("/api/models/alias")
+            ]);
+            if (cancelled) return;
+            const groups = buildModelGroups({
+              connections, allConnections, customModels: custom.models, disabledModels: disabled.disabled,
+              providerNodes: nodes.nodes, modelAliases: aliases.aliases,
+            });
+            const data = (list.combos || []).filter(c => !c.kind || c.kind === "llm")
+              .map(c => ({id:c.name, owned_by:"combo"}));
+            for (const [owner, group] of Object.entries(groups)) {
+              for (const model of group.models) {
+                if (!model.isPlaceholder && model.value) data.push({id:model.value, owned_by:group.alias || owner});
+              }
+            }
+            catalog = {data};
+          }
           if (catalog?.data && Array.isArray(catalog.data) && !cancelled) {
             const providers = new Map(normalized.map(group => [group.providerId, { ...group, models: [...group.models] }]));
             const counts = new Map();
@@ -303,7 +313,7 @@ export default function BasicChatPageClient() {
               const kind = entry.kind;
               if (kind && !["llm", "chat", "text"].includes(kind)) continue;
               const owner = String(entry.owned_by || "gateway").slice(0, 64);
-              const cap = owner === "custom" ? 50 : 35;
+              const cap = owner === "combo" ? Infinity : owner === "custom" ? 50 : 35;
               const count = counts.get(owner) || 0;
               if (count >= cap) continue;
               counts.set(owner, count + 1);
@@ -383,13 +393,17 @@ export default function BasicChatPageClient() {
       if (modelMenuRef.current && !modelMenuRef.current.contains(event.target)) {
         setModelMenuOpen(false);
       }
-      if (historyMenuRef.current && !historyMenuRef.current.contains(event.target)) {
+      if (historyMenuRef.current && !historyMenuRef.current.contains(event.target) && !historyToggle.current?.contains(event.target)) {
         setHistoryOpen(false);
       }
     };
 
     document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
+    const closeMenus = e => {
+      if (e.key === "Escape") {setHistoryOpen(false);setModelMenuOpen(false);setKeyOpen(false);}
+    };
+    document.addEventListener("keydown", closeMenus);
+    return () => { document.removeEventListener("mousedown", handleClickOutside); document.removeEventListener("keydown",closeMenus); };
   }, []);
 
   const modelIndex = useMemo(() => {
@@ -422,7 +436,7 @@ export default function BasicChatPageClient() {
   const currentSession = useMemo(() => sessions.find((session) => session.id === activeSessionId) || null, [sessions, activeSessionId]);
   const currentMessages = currentSession?.messages || [];
   const sessionItems = useMemo(() => [...sessions].sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()), [sessions]);
-  const canSend = !isSending && !!activeModel && (draft.trim().length > 0 || attachments.length > 0);
+  const canSend = !loadingData && !isSending && !!activeModel && (draft.trim().length > 0 || attachments.length > 0);
 
   useEffect(() => {
     if (!isHydrated) return;
@@ -430,11 +444,20 @@ export default function BasicChatPageClient() {
       globalThis.localStorage.setItem(STORAGE_KEYS.sessions, JSON.stringify(sessions));
       globalThis.localStorage.setItem(STORAGE_KEYS.activeSessionId, activeSessionId);
       globalThis.localStorage.setItem(STORAGE_KEYS.activeProviderId, activeProviderId);
-      globalThis.localStorage.setItem(STORAGE_KEYS.draft, draft);
+
     } catch {
       // Ignore storage errors.
     }
-  }, [isHydrated, sessions, activeSessionId, activeProviderId, draft]);
+  }, [isHydrated, sessions, activeSessionId, activeProviderId]);
+  useEffect(() => {
+    if (!isHydrated) return;
+    try { localStorage.setItem(STORAGE_KEYS.draft, draft); } catch { /* Storage disabled */ }
+  }, [isHydrated, draft]);
+  useEffect(() => { follow.current = true; }, [activeSessionId]);
+  useEffect(() => {
+    const node = scrollBox.current;
+    if (node && follow.current) node.scrollTop = node.scrollHeight;
+  }, [activeSessionId, streamingText, currentSession]);
 
   useEffect(() => {
     if (!isHydrated || loadingData || initializedRef.current) return;
@@ -638,7 +661,11 @@ export default function BasicChatPageClient() {
 
   const sendMessage = async () => {
     const model = activeModel || activeProviderGroup?.models?.[0] || null;
-    if (!model) return;
+    if (!model || abortRef.current || loadingData) return;
+    const key = keyInput.current?.value.trim();
+    setLoadError("");
+    setKeyOpen(false);
+    follow.current = true;
 
     const userText = draft.trim();
     if (!userText && attachments.length === 0) return;
@@ -695,98 +722,56 @@ export default function BasicChatPageClient() {
     abortRef.current = new AbortController();
 
     const requestMessages = nextMessages
-      .filter((message) => !(message.role === "assistant" && message.id === assistantMessageId))
+      .filter((message, index) => message.role === "assistant"
+        ? message.id !== assistantMessageId && message.status !== "error" && !!message.content
+        : nextMessages[index+1]?.status !== "error")
       .map((message) => ({
         role: message.role,
         content: message.role === "user" ? buildUserContent(message) : message.content,
       }));
 
+    let answer = "", frame = 0;
+    const finish = (status, content) => updateSession(sessionId, current => ({
+      ...current,
+      messages: current.messages.map(m => m.id === assistantMessageId ? {...m, status, content} : m),
+      updatedAt: new Date().toISOString(),
+    }));
+    const controller = abortRef.current;
+    const timeout = setTimeout(() => controller.abort("timeout"), 600000);
     try {
-      const response = await fetch("/api/dashboard/chat/completions", {
-        method: "POST",
+      const response = await fetch("/v1/chat/completions", {
+        method: "POST", redirect:"error",
         headers: {
-          "Content-Type": "application/json",
-          Accept: "text/event-stream",
+          "Content-Type":"application/json", Accept:"text/event-stream",
+          ...(key ? {Authorization:"Bearer " + key} : {}),
         },
-        body: JSON.stringify({
-          model: model.requestModel || model.id,
-          messages: requestMessages,
-          stream: true,
-        }),
-        signal: abortRef.current.signal,
+        body:JSON.stringify({model:model.requestModel || model.id, messages:requestMessages, stream:true}),
+        signal:controller.signal,
       });
-
-      if (!response.ok) {
-        const errorData = await response.json().catch(() => ({}));
-        throw new Error(textValue(errorData.error || errorData.message || `Request failed (${response.status})`));
+      if (response.status === 401) {
+        setKeyOpen(true);
+        throw Error("Enter a valid TopRouter API key and send again.");
       }
-
-      const reader = response.body?.getReader();
-      if (!reader) {
-        const data = await response.json().catch(() => ({}));
-        const fallbackText = textValue(data?.choices?.[0]?.message?.content || data?.output_text || data?.error || data?.message || "");
-        updateSession(sessionId, (currentSession) => ({
-          ...currentSession,
-          messages: currentSession.messages.map((message) => (message.id === assistantMessageId ? { ...message, content: fallbackText, status: "done" } : message)),
-          updatedAt: new Date().toISOString(),
-        }));
-        return;
-      }
-
-      const decoder = new TextDecoder();
-      let buffer = "";
-      let assistantText = "";
-
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split(/\r?\n/);
-        buffer = lines.pop() || "";
-
-        for (const line of lines) {
-          const trimmed = line.trim();
-          if (!trimmed.startsWith("data:")) continue;
-
-          const payload = trimmed.slice(5).trim();
-          if (!payload || payload === "[DONE]") continue;
-
-          try {
-            const chunk = JSON.parse(payload);
-            const text = readAssistantText(chunk);
-            if (!text) continue;
-
-            assistantText += text;
-            setStreamingText(assistantText);
-            updateSession(sessionId, (currentSession) => ({
-              ...currentSession,
-              messages: currentSession.messages.map((message) => (message.id === assistantMessageId ? { ...message, content: assistantText, status: "streaming" } : message)),
-              updatedAt: new Date().toISOString(),
-            }));
-          } catch {
-            // Ignore malformed chunks.
-          }
-        }
-      }
-
-      updateSession(sessionId, (currentSession) => ({
-        ...currentSession,
-        messages: currentSession.messages.map((message) => (message.id === assistantMessageId ? { ...message, content: assistantText || message.content, status: "done" } : message)),
-        updatedAt: new Date().toISOString(),
-      }));
-      finalizeSessionTitle(sessionId, userText);
+      if (!response.ok) throw Error("Chat request failed (HTTP " + response.status + ").");
+      await consumeChat(response, chunk => {
+        answer += chunk;
+        if (!frame) frame = requestAnimationFrame(() => {frame = 0;setStreamingText(answer);});
+      });
+      if (!answer) throw Error("No text returned by the model.");
+      finish("done",answer);
+      finalizeSessionTitle(sessionId,userText);
     } catch (error) {
-      if (error.name !== "AbortError") {
-        const errorText = textValue(error?.message || error);
-        updateSession(sessionId, (currentSession) => ({
-          ...currentSession,
-          messages: currentSession.messages.map((message) => (message.id === assistantMessageId ? { ...message, content: message.content || `Error: ${errorText}`, status: "error" } : message)),
-          updatedAt: new Date().toISOString(),
-        }));
-        setLoadError(errorText || "Failed to send message.");
+      const stopped = controller.signal.aborted && controller.signal.reason !== "timeout";
+      const reason = controller.signal.reason === "timeout" ? "Chat timed out." : error.message;
+      finish(stopped ? "stopped" : "error", answer || (stopped ? "Stopped" : "Request failed"));
+      if (!stopped) setLoadError(reason);
+      if (!answer) {
+        setDraft(current => current || userText);
+        setAttachments(current => current.length ? current : userMessage.attachments);
       }
     } finally {
+      clearTimeout(timeout);
+      cancelAnimationFrame(frame);
       setIsSending(false);
       setStreamingMessageId("");
       setStreamingText("");
@@ -795,7 +780,7 @@ export default function BasicChatPageClient() {
   };
 
   const handleKeyDown = (event) => {
-    if (event.key === "Enter" && !event.shiftKey) {
+    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
       if (canSend) sendMessage();
     }
@@ -808,15 +793,15 @@ export default function BasicChatPageClient() {
     <div className="relative flex-1 flex flex-col h-full min-h-0 min-w-0 bg-[#212121] text-white overflow-hidden">
       <div className="relative mx-auto flex flex-1 h-full min-h-0 w-full max-w-4xl flex-col">
         <div className="flex shrink-0 items-center justify-between gap-3 px-4 py-3 lg:px-6">
-          <div ref={modelMenuRef} className="relative">
+          <div ref={modelMenuRef} className="relative min-w-0 flex-1">
             <button
               type="button"
               onClick={() => setModelMenuOpen((value) => !value)}
-              className="flex items-center gap-3 rounded-2xl border border-white/10 bg-white/5 px-4 py-3 text-left transition hover:bg-white/8"
+              className="flex max-w-full items-center gap-3 rounded-2xl border border-white/10 bg-white/5 px-2 sm:px-4 py-3 text-left transition hover:bg-white/8"
             >
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
-                  <span className="text-sm font-semibold text-white">{modelLabel}</span>
+                  <span className="truncate text-sm font-semibold text-white">{modelLabel}</span>
                   <span className="material-symbols-outlined text-[18px] text-white/70">expand_more</span>
                 </div>
                 <p className="truncate text-xs text-white/55">{modelSubLabel}</p>
@@ -824,24 +809,24 @@ export default function BasicChatPageClient() {
             </button>
 
             {modelMenuOpen ? (
-              <div className="absolute left-0 top-[calc(100%+10px)] z-30 w-[min(520px,calc(100vw-2rem))] overflow-hidden rounded-[20px] border border-white/10 bg-[#262626] shadow-2xl shadow-black/50">
+              <div className="absolute left-0 top-[calc(100%+10px)] z-30 w-[min(520px,calc(100vw-4rem))] overflow-hidden rounded-[20px] border border-white/10 bg-[#262626] shadow-2xl shadow-black/50">
                 <div className="border-b border-white/10 px-4 py-3">
                   <p className="text-xs uppercase tracking-[0.22em] text-white/45">Models</p>
                   <p className="text-sm text-white/75">Only from connected providers</p>
                 </div>
                 <div className="max-h-[60vh] overflow-y-auto p-2 custom-scrollbar">
                   {providerGroups.map((group) => (
-                    <div key={group.providerId} className="mb-2 rounded-[16px] border border-white/10 bg-black/20 p-2">
+                    <div key={group.providerId} className="model-group mb-2 rounded-[16px] border border-white/10 bg-black/20 p-2">
                       <div className="flex items-center justify-between px-2 py-2">
                         <p className="text-sm font-semibold text-white">{group.providerName}</p>
                         <div className="flex items-center gap-2">
                           <Badge size="sm" variant="default">{group.models.length}</Badge>
-                          <button type="button" onClick={() => fetchLiveModels(group.providerId)}
+                          {group.connections.length > 0 && <button type="button" onClick={() => fetchLiveModels(group.providerId)}
                             disabled={modelFetching[group.providerId] === "loading"}
                             className="rounded-md border border-white/15 px-2 py-1 text-[11px] text-blue-300 disabled:opacity-40"
                             title="Fetch live models for this provider only">
                             {modelFetching[group.providerId] === "loading" ? "Loading..." : "Refresh"}
-                          </button>
+                          </button>}
                         </div>
                       </div>
                       {modelFetching[group.providerId] === "unavailable" && (
@@ -878,19 +863,20 @@ export default function BasicChatPageClient() {
           <div className="flex items-center gap-2">
             <button
               type="button"
+              ref={historyToggle} aria-expanded={historyOpen}
               onClick={() => setHistoryOpen((value) => !value)}
-              className="rounded-2xl border border-white/10 bg-white/5 px-4 py-3 text-sm text-white/80 transition hover:bg-white/8"
+              className="rounded-2xl border border-white/10 bg-white/5 px-2 sm:px-4 py-3 text-sm text-white/80 transition hover:bg-white/8"
             >
               History
             </button>
-            <Button variant="ghost" size="sm" icon="delete" onClick={handleDeleteCurrentChat} disabled={!activeSessionId || sessions.length === 0}>
+            <Button variant="ghost" size="sm" icon="delete" onClick={handleDeleteCurrentChat} disabled={isSending || !activeSessionId || sessions.length === 0}>
               Clear
             </Button>
           </div>
         </div>
 
         {historyOpen ? (
-          <div ref={historyMenuRef} className="absolute right-4 top-[72px] z-20 w-[min(360px,calc(100vw-2rem))] rounded-[20px] border border-white/10 bg-[#262626] p-2 shadow-2xl shadow-black/50 lg:right-6">
+          <div ref={historyMenuRef} className="absolute right-4 top-[72px] z-20 w-[min(360px,calc(100vw-4rem))] rounded-[20px] border border-white/10 bg-[#262626] p-2 shadow-2xl shadow-black/50 lg:right-6">
             <div className="px-3 py-2">
               <p className="text-xs uppercase tracking-[0.22em] text-white/45">Recent chats</p>
             </div>
@@ -933,7 +919,7 @@ export default function BasicChatPageClient() {
         ) : null}
 
         <div className="flex flex-1 flex-col min-h-0">
-          <div className="flex-1 overflow-y-auto py-4 custom-scrollbar">
+          <div ref={scrollBox} onScroll={e=>{const n=e.currentTarget;follow.current=n.scrollHeight-n.scrollTop-n.clientHeight<64;}} className="flex-1 overflow-y-auto py-4 custom-scrollbar">
             {currentMessages.length === 0 ? (
               <div className="flex min-h-[50vh] items-center justify-center px-4 text-center">
                 <div className="max-w-xl space-y-4">
@@ -955,7 +941,7 @@ export default function BasicChatPageClient() {
                 const isUser = message.role === "user";
                 const isAssistant = message.role === "assistant";
                 const isStreaming = isAssistant && message.id === streamingMessageId && message.status === "streaming";
-                const content = textValue(message.content) || (isAssistant ? streamingText : "");
+                const content = textValue(message.content) || (isStreaming ? streamingText : "");
 
                 return (
                   <div key={message.id} className={`flex w-full ${isUser ? "justify-end" : "justify-start"} mb-6`}>
@@ -974,7 +960,7 @@ export default function BasicChatPageClient() {
                         </div>
                       ) : null}
 
-                      <div className="whitespace-pre-wrap break-words text-[15px] leading-7">
+                      <div className="whitespace-pre-wrap [overflow-wrap:anywhere] break-words text-[15px] leading-7">
                         {content}
                         {isAssistant && isStreaming && !streamingText ? <span className="inline-block animate-pulse">▋</span> : null}
                       </div>
@@ -1001,7 +987,15 @@ export default function BasicChatPageClient() {
 
             <div className="mx-auto w-full max-w-3xl px-4 pb-2">
               <div className="rounded-[26px] bg-[#2f2f2f] px-3 pt-3 pb-2 shadow-[0_0_15px_rgba(0,0,0,0.10)] ring-1 ring-white/5">
+                <div hidden={!keyOpen} className="pb-2">
+                  <input type="password" ref={keyInput} aria-label="TopRouter API key" autoComplete="off"
+                    onChange={e=>setKeyPresent(!!e.target.value.trim())}
+                    className="w-full rounded-lg bg-black/30 p-2 text-sm text-white"
+                    placeholder="TopRouter API key" />
+                  <p className="mt-1 text-xs text-white/70">Used only on this page. Clear the field to remove it.</p>
+                </div>
                 <textarea
+                  disabled={!isHydrated}
                   value={draft}
                   onChange={(event) => setDraft(event.target.value)}
                   onKeyDown={handleKeyDown}
@@ -1012,6 +1006,8 @@ export default function BasicChatPageClient() {
 
                 <div className="mt-2 flex items-center justify-between gap-3">
                   <div className="flex items-center gap-2">
+                    <button type="button" aria-expanded={keyOpen} aria-label="API key" onClick={()=>setKeyOpen(v=>!v)}
+                      className="rounded-lg px-2 py-1 text-xs text-white/80 hover:bg-white/10">{keyPresent ? "Key set" : "API key"}</button>
                     <button type="button" onClick={() => fileInputRef.current?.click()} disabled={!activeModel || loadingData} className="p-2 text-white/50 hover:text-white transition rounded-full hover:bg-white/5">
                       <span className="material-symbols-outlined text-[20px]">attach_file</span>
                     </button>
@@ -1021,11 +1017,11 @@ export default function BasicChatPageClient() {
 
                   <div className="flex items-center gap-2">
                     {isSending ? (
-                      <button type="button" onClick={handleStop} className="p-2 text-white bg-white/10 hover:bg-white/20 transition rounded-full h-8 w-8 flex items-center justify-center">
+                      <button type="button" aria-label="Stop response" onClick={handleStop} className="p-2 text-white bg-white/10 hover:bg-white/20 transition rounded-full h-8 w-8 flex items-center justify-center">
                         <span className="material-symbols-outlined text-[16px]">stop</span>
                       </button>
                     ) : null}
-                    <button onClick={sendMessage} disabled={!canSend} className={`h-8 w-8 rounded-full flex items-center justify-center transition ${canSend ? 'bg-white text-black hover:opacity-90' : 'bg-white/10 text-white/30 cursor-not-allowed'}`}>
+                    <button aria-label="Send message" onClick={sendMessage} disabled={!canSend} className={`h-8 w-8 rounded-full flex items-center justify-center transition ${canSend ? 'bg-white text-black hover:opacity-90' : 'bg-white/10 text-white/30 cursor-not-allowed'}`}>
                       <span className="material-symbols-outlined text-[16px]">arrow_upward</span>
                     </button>
                   </div>

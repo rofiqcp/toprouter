@@ -27,8 +27,10 @@ const PROVIDER_ID = "codebuddy-cn";
 
 // Prefer the *Precise string fields (exact), fall back to the numeric ones.
 function num(precise, plain) {
-  const n = Number(precise ?? plain);
-  return Number.isFinite(n) ? n : 0;
+  const value = precise ?? plain;
+  if (value == null || (typeof value === "string" && !value.trim())) return null;
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 ? n : null;
 }
 
 // Label a refill pack by its cycle length (Monthly is the common CodeBuddy case).
@@ -88,7 +90,7 @@ async function getCodeBuddyUsage(providerId, accessToken, apiKey, providerSpecif
     const REFILL_GAP_MS = 2 * 24 * 60 * 60 * 1000;
     const isRefill = (acc) => {
       const ce = cycleEndMs(acc);
-      const de = Number(acc.DeductionEndTime);
+      const de = Date.parse(parseResetTime(acc.DeductionEndTime) || "");
       return Number.isFinite(ce) && Number.isFinite(de) && de - ce > REFILL_GAP_MS;
     };
     const byExpiry = (a, b) => cycleEndMs(a) - cycleEndMs(b);
@@ -104,9 +106,11 @@ async function getCodeBuddyUsage(providerId, accessToken, apiKey, providerSpecif
       const base = refillCadence(acc);
       seenRefill[base] = (seenRefill[base] || 0) + 1;
       const name = seenRefill[base] > 1 ? `${base} ${seenRefill[base]}` : base;
+      const used = num(acc.CycleCapacityUsedPrecise, acc.CycleCapacityUsed);
+      const total = num(acc.CycleCapacitySizePrecise, acc.CycleCapacitySize);
+      if (used === null || total === null || total <= 0) return;
       quotas[name] = {
-        used: num(acc.CycleCapacityUsedPrecise, acc.CycleCapacityUsed),
-        total: num(acc.CycleCapacitySizePrecise, acc.CycleCapacitySize),
+        used, total,
         resetAt: parseResetTime(acc.CycleEndTime),
         unlimited: false,
         // Recurring allowance: the CycleEndTime is the next refresh, not the
@@ -119,10 +123,12 @@ async function getCodeBuddyUsage(providerId, accessToken, apiKey, providerSpecif
     // never replenish — mark recurring:false so the UI shows "Expires in"
     // instead of implying a monthly refill.
     bonuses.forEach((acc, i) => {
+      const used = num(acc.CapacityUsedPrecise, acc.CapacityUsed);
+      const total = num(acc.CapacitySizePrecise, acc.CapacitySize);
+      if (used === null || total === null || total <= 0) return;
       quotas[`Bonus Pack ${i + 1}`] = {
-        used: num(acc.CapacityUsedPrecise, acc.CapacityUsed),
-        total: num(acc.CapacitySizePrecise, acc.CapacitySize),
-        resetAt: parseResetTime(acc.CycleEndTime),
+        used, total,
+        resetAt: parseResetTime(acc.DeductionEndTime) || parseResetTime(acc.CycleEndTime),
         unlimited: false,
         recurring: false,
       };
@@ -131,7 +137,10 @@ async function getCodeBuddyUsage(providerId, accessToken, apiKey, providerSpecif
     const basePkg = refills[0] || accounts[0] || {};
     const plan = basePkg.PackageName || basePkg.SubProductName || "CodeBuddy";
 
-    return { plan, quotas };
+    return { plan, quotas, quotaSource: "provider",
+      checkedAt: new Date().toISOString(),
+      ...(!Object.keys(quotas).length ? { message: "No valid credit package balance returned by CodeBuddy." } : {}),
+    };
   } catch (error) {
     return { message: `CodeBuddy (${providerId}) error: ${error.message}` };
   }

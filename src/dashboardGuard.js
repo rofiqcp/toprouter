@@ -22,6 +22,7 @@ async function hasValidCliToken(request) {
 // Public API paths — no auth required (LLM API has its own key auth inside handler).
 const PUBLIC_API_PATHS = [
   "/api/health",
+  "/api/internal/frontend-guard",
   "/api/init",
   "/api/locale",
   "/api/auth/login",
@@ -47,12 +48,23 @@ const PUBLIC_PREFIXES = ["/v1", "/v1beta", "/api/v1", "/api/v1beta", "/codex", "
 
 // Always require JWT token regardless of requireLogin setting
 const ALWAYS_PROTECTED = [
+  "/api/cli-tools/pi-settings",
+  "/api/cli-tools/omp-settings",
+  "/api/cli-tools/crush-settings",
+  "/api/cli-tools/forge-settings",
+  "/api/cli-tools/smelt-settings",
+  "/api/cli-tools/codewhale-settings",
+
   "/api/shutdown",
   "/api/settings/database",
   "/api/version/shutdown",
   "/api/version/update",
   "/api/oauth/cursor/auto-import",
   "/api/oauth/kiro/auto-import",
+  "/api/oauth/zed/auto-import",
+  "/api/oauth/minimax-code/lease",
+  "/api/oauth/minimax-code-global/lease",
+  "/api/oauth/codebuddy/subscription-flow",
 ];
 
 // Require auth, but allow through if requireLogin is disabled
@@ -89,6 +101,9 @@ const LOCAL_ONLY_PATHS = [
   "/api/tunnel/disable",
   "/api/oauth/cursor/auto-import",
   "/api/oauth/kiro/auto-import",
+  "/api/oauth/zed/auto-import",
+  "/api/oauth/minimax-code/lease",
+  "/api/oauth/minimax-code-global/lease",
   "/api/auth/reset-password",
   "/api/headroom/start",
   "/api/headroom/stop",
@@ -198,6 +213,9 @@ function isPublicApi(pathname) {
   if (isPublicLlmApi(pathname)) return true;
   return PUBLIC_API_PATHS.some((p) => pathname === p || pathname.startsWith(`${p}/`));
 }
+
+// Shared with src/proxy.js — the mimo login branch must respect dashboard auth.
+export { isAuthenticated };
 
 export const __test__ = {
   isLocalRequest,

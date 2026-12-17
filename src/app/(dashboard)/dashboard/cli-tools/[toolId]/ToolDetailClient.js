@@ -1,15 +1,17 @@
 "use client";
 
+import { fetchDashboardSettings } from "@/shared/utils/fetchDashboardSettings";
 import { useState, useEffect, useCallback } from "react";
 import Link from "next/link";
 import { CardSkeleton } from "@/shared/components";
+import ManagedCliToolCard from "../components/ManagedCliToolCard";
 import { CLI_TOOLS } from "@/shared/constants/cliTools";
 import { getModelsByProviderId, PROVIDER_ID_TO_ALIAS } from "@/shared/constants/models";
 import {
   ClaudeToolCard, CodexToolCard, DroidToolCard, OpenClawToolCard,
   HermesToolCard, DefaultToolCard, OpenCodeToolCard, CoworkToolCard,
   ClineToolCard, KiloToolCard, DeepSeekTuiToolCard,
-  JcodeToolCard, GrokBuildToolCard,
+  JcodeToolCard, GrokBuildToolCard, GenericCliToolCard,
 } from "../components";
 
 const CLOUD_URL = process.env.NEXT_PUBLIC_CLOUD_URL;
@@ -19,6 +21,8 @@ export default function ToolDetailClient({ toolId, machineId }) {
   const [connections, setConnections] = useState([]);
   const [loading, setLoading] = useState(true);
   const [modelMappings, setModelMappings] = useState({});
+  const [filterNaming, setFilterNaming] = useState(null);
+  const [partial, setPartial] = useState(false);
   const [cloudEnabled, setCloudEnabled] = useState(false);
   const [tunnelEnabled, setTunnelEnabled] = useState(false);
   const [tunnelPublicUrl, setTunnelPublicUrl] = useState("");
@@ -30,32 +34,29 @@ export default function ToolDetailClient({ toolId, machineId }) {
     let mounted = true;
     (async () => {
       try {
-        const [provRes, settingsRes, tunnelRes, keysRes] = await Promise.all([
-          fetch("/api/providers"),
-          fetch("/api/settings"),
-          fetch("/api/tunnel/status"),
-          fetch("/api/keys"),
+        const read = async (path) => {
+          const res = await fetch(path, {signal:AbortSignal.timeout(9000)});
+          if (!res.ok) throw Error("HTTP " + res.status);
+          return res.json();
+        };
+        const results = await Promise.allSettled([
+          read("/api/providers"), fetchDashboardSettings(), read("/api/tunnel/status"), read("/api/keys")
         ]);
         if (!mounted) return;
-        if (provRes.ok) {
-          const data = await provRes.json();
-          setConnections(data.connections || []);
+        setPartial(results.some(r => r.status === "rejected"));
+        const [providers, settings, network, keys] = results.map(r => r.value);
+        if (providers) setConnections(providers.connections || []);
+        if (settings) {
+          setCloudEnabled(!!settings.cloudEnabled);
+          setFilterNaming(!!settings.ccFilterNaming);
         }
-        if (settingsRes.ok) {
-          const data = await settingsRes.json();
-          setCloudEnabled(data.cloudEnabled || false);
+        if (network) {
+          setTunnelEnabled(!!(network.tunnel?.enabled || network.tunnel?.settingsEnabled));
+          setTunnelPublicUrl(network.tunnel?.publicUrl || "");
+          setTailscaleEnabled(!!(network.tailscale?.enabled || network.tailscale?.settingsEnabled));
+          setTailscaleUrl(network.tailscale?.tunnelUrl || "");
         }
-        if (tunnelRes.ok) {
-          const data = await tunnelRes.json();
-          setTunnelEnabled(!!(data.tunnel?.enabled || data.tunnel?.settingsEnabled));
-          setTunnelPublicUrl(data.tunnel?.publicUrl || "");
-          setTailscaleEnabled(!!(data.tailscale?.enabled || data.tailscale?.settingsEnabled));
-          setTailscaleUrl(data.tailscale?.tunnelUrl || "");
-        }
-        if (keysRes.ok) {
-          const data = await keysRes.json();
-          setApiKeys(data.keys || []);
-        }
+        if (keys) setApiKeys(keys.keys || []);
       } catch (error) {
         console.log("Error loading tool data:", error);
       } finally {
@@ -141,9 +142,10 @@ export default function ToolDetailClient({ toolId, machineId }) {
       tailscaleUrl,
     };
 
+    if (tool?.configType === "managed") return <ManagedCliToolCard toolId={toolId} tool={tool} baseUrl={getBaseUrl()} models={availableModels} />;
     switch (toolId) {
       case "claude":
-        return <ClaudeToolCard {...commonProps} activeProviders={getActiveProviders()} modelMappings={modelMappings[toolId] || {}} onModelMappingChange={(a, t) => handleModelMappingChange(toolId, a, t)} hasActiveProviders={hasActiveProviders} cloudEnabled={cloudEnabled} />;
+        return <ClaudeToolCard initialFilterNaming={filterNaming} {...commonProps} activeProviders={getActiveProviders()} modelMappings={modelMappings[toolId] || {}} onModelMappingChange={(a, t) => handleModelMappingChange(toolId, a, t)} hasActiveProviders={hasActiveProviders} cloudEnabled={cloudEnabled} />;
       case "codex":
         return <CodexToolCard {...commonProps} activeProviders={getActiveProviders()} cloudEnabled={cloudEnabled} />;
       case "opencode":
@@ -166,6 +168,14 @@ export default function ToolDetailClient({ toolId, machineId }) {
         return <JcodeToolCard {...commonProps} activeProviders={getActiveProviders()} hasActiveProviders={hasActiveProviders} cloudEnabled={cloudEnabled} />;
       case "grok-build":
         return <GrokBuildToolCard {...commonProps} activeProviders={getActiveProviders()} hasActiveProviders={hasActiveProviders} cloudEnabled={cloudEnabled} />;
+      case "pi":
+      case "omp":
+      case "crush":
+      case "forge":
+      case "smelt":
+      case "codewhale":
+        return <GenericCliToolCard {...commonProps} activeProviders={getActiveProviders()} cloudEnabled={cloudEnabled} />;
+
       default:
         return <DefaultToolCard toolId={toolId} {...commonProps} activeProviders={getActiveProviders()} cloudEnabled={cloudEnabled} tunnelEnabled={tunnelEnabled} />;
     }
@@ -194,6 +204,7 @@ export default function ToolDetailClient({ toolId, machineId }) {
         <h1 className="text-xl font-semibold text-text-main sm:text-2xl">{tool.name}</h1>
         <p className="text-sm text-text-muted">{tool.description}</p>
       </div>
+      {partial && <p role="alert">Tool data incomplete. <button className="underline" onClick={() => location.reload()}>Retry</button></p>}
       {loading ? <CardSkeleton /> : renderToolCard()}
     </div>
   );

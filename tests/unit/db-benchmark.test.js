@@ -1,174 +1,53 @@
-// Benchmark: SQLite vs lowdb on equivalent workloads.
-// Run: cd app/tests && npm test -- db-benchmark
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
-import { describe, it, beforeAll, afterAll, vi } from "vitest";
-
-const N_ITEMS = 500;
-const N_QUERIES = 200;
-
-const originalDataDir = process.env.DATA_DIR;
-let tempSqlite, tempLowdb;
-let sqliteDb, lowDb;
-
-function fmt(ms) { return `${ms.toFixed(2)}ms`; }
-
-async function bench(label, fn) {
-  // warmup
-  await fn();
-  const t0 = performance.now();
-  await fn();
-  const dt = performance.now() - t0;
-  console.log(`  ${label.padEnd(40)} ${fmt(dt)}`);
-  return dt;
+// Benchmark the real PostgreSQL repository with isolated, disposable data.
+import { describe,it,expect,beforeEach } from "vitest";
+import { isolatedPg } from "../helpers/isolatedPg.js";
+isolatedPg();
+let db;
+const N=500, Q=200;
+beforeEach(async () => { db=await import("@/lib/db/index.js"); await db.initDb(); });
+async function measure(label,fn) {
+  const t=performance.now(); const result=await fn();
+  console.log(label+": "+(performance.now()-t).toFixed(2)+" ms"); return result;
 }
-
-beforeAll(async () => {
-  // SQLite setup
-  tempSqlite = fs.mkdtempSync(path.join(os.tmpdir(), "toprouter-bench-sqlite-"));
-  process.env.DATA_DIR = tempSqlite;
-  vi.resetModules();
-  sqliteDb = await import("@/lib/db/index.js");
-  await sqliteDb.initDb();
-
-  // Lowdb setup — direct lowdb usage (mimics legacy behavior)
-  tempLowdb = fs.mkdtempSync(path.join(os.tmpdir(), "toprouter-bench-lowdb-"));
-  const { Low } = await import("lowdb");
-  const { JSONFile } = await import("lowdb/node");
-  const dbFile = path.join(tempLowdb, "db.json");
-  fs.writeFileSync(dbFile, JSON.stringify({ providerConnections: [], usageHistory: [] }));
-  lowDb = new Low(new JSONFile(dbFile), { providerConnections: [], usageHistory: [] });
-  await lowDb.read();
-});
-
-afterAll(() => {
-  if (tempSqlite) fs.rmSync(tempSqlite, { recursive: true, force: true });
-  if (tempLowdb) fs.rmSync(tempLowdb, { recursive: true, force: true });
-  if (originalDataDir === undefined) delete process.env.DATA_DIR;
-  else process.env.DATA_DIR = originalDataDir;
-});
-
-describe("DB Benchmark — SQLite vs Lowdb", () => {
-  it(`INSERT ${N_ITEMS} provider connections`, async () => {
-    console.log(`\n[INSERT ${N_ITEMS}]`);
-
-    const sqliteTime = await bench("SQLite createProviderConnection", async () => {
-      for (let i = 0; i < N_ITEMS; i++) {
-        await sqliteDb.createProviderConnection({
-          provider: `bench-p${i % 5}`, authType: "apikey",
-          name: `name-${i}`, apiKey: `k-${i}`,
-        });
+async function seed(n=N) {
+  for(let i=0;i<n;i++) await db.createProviderConnection({provider:`bench-p${i%5}`,authType:"apikey",name:`fixture-${i}`,apiKey:`fixture-${i}`});
+}
+describe("PostgreSQL repository performance and correctness",()=>{
+  it("inserts 500 connections without losing rows",async()=>{
+    await measure("500 connection inserts",()=>seed());
+    expect(await db.getProviderConnections()).toHaveLength(N);
+  },60000);
+  it("runs 200 provider-filtered reads",async()=>{
+    await seed();
+    await measure("200 filtered reads",async()=>{
+      for(let i=0;i<Q;i++){
+        const provider=`bench-p${i%5}`;
+        const rows=await db.getProviderConnections({provider});
+        expect(rows).toHaveLength(N/5);
+        expect(rows.every(r=>r.provider===provider)).toBe(true);
       }
     });
-
-    const lowdbTime = await bench("Lowdb push + write", async () => {
-      for (let i = 0; i < N_ITEMS; i++) {
-        lowDb.data.providerConnections.push({
-          id: `id-${i}`, provider: `bench-p${i % 5}`, authType: "apikey",
-          name: `name-${i}`, apiKey: `k-${i}`, priority: i + 1, isActive: true,
-          createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
-        });
-        await lowDb.write();
-      }
+  },60000);
+  it("runs 200 indexed point reads",async()=>{
+    await seed();
+    const rows=await db.getProviderConnections();
+    await measure("200 point reads",async()=>{
+      for(const row of rows.slice(0,Q)) expect((await db.getProviderConnectionById(row.id)).id).toBe(row.id);
     });
-
-    const speedup = (lowdbTime / sqliteTime).toFixed(2);
-    console.log(`  → SQLite is ${speedup}x faster`);
-  }, 60000);
-
-  it(`READ ${N_QUERIES} filtered queries`, async () => {
-    console.log(`\n[READ ${N_QUERIES} filtered queries]`);
-
-    const sqliteTime = await bench("SQLite getProviderConnections(filter)", async () => {
-      for (let i = 0; i < N_QUERIES; i++) {
-        await sqliteDb.getProviderConnections({ provider: `bench-p${i % 5}` });
-      }
+  },60000);
+  it("persists and aggregates 500 usage records",async()=>{
+    await measure("500 usage inserts",async()=>{
+      for(let i=0;i<N;i++) await db.saveRequestUsage({provider:"openai",model:"gpt-4o",connectionId:"fixture",tokens:{prompt_tokens:100+i,completion_tokens:50+i},status:"ok"});
     });
-
-    const lowdbTime = await bench("Lowdb read + filter", async () => {
-      for (let i = 0; i < N_QUERIES; i++) {
-        await lowDb.read();
-        lowDb.data.providerConnections.filter((c) => c.provider === `bench-p${i % 5}`);
-      }
+    const stats=await db.getUsageStats("24h");
+    expect(stats.totalRequests).toBe(N);
+    expect(stats.totalPromptTokens).toBe(N*100+N*(N-1)/2);
+    expect(stats.totalCompletionTokens).toBe(N*50+N*(N-1)/2);
+  },120000);
+  it("runs 200 aggregate queries",async()=>{
+    for(let i=0;i<50;i++) await db.saveRequestUsage({provider:"openai",model:"gpt-4o",tokens:{prompt_tokens:1},status:"ok"});
+    await measure("200 aggregate reads",async()=>{
+      for(let i=0;i<Q;i++) expect((await db.getUsageStats("24h")).totalRequests).toBe(50);
     });
-
-    const speedup = (lowdbTime / sqliteTime).toFixed(2);
-    console.log(`  → SQLite is ${speedup}x faster`);
-  }, 60000);
-
-  it(`READ ${N_QUERIES} by id (point lookup)`, async () => {
-    console.log(`\n[READ ${N_QUERIES} by id]`);
-
-    const sqliteAll = await sqliteDb.getProviderConnections();
-    const ids = sqliteAll.slice(0, N_QUERIES).map((c) => c.id);
-
-    const sqliteTime = await bench("SQLite getProviderConnectionById", async () => {
-      for (const id of ids) await sqliteDb.getProviderConnectionById(id);
-    });
-
-    const lowdbIds = lowDb.data.providerConnections.slice(0, N_QUERIES).map((c) => c.id);
-    const lowdbTime = await bench("Lowdb find by id", async () => {
-      for (const id of lowdbIds) {
-        await lowDb.read();
-        lowDb.data.providerConnections.find((c) => c.id === id);
-      }
-    });
-
-    const speedup = (lowdbTime / sqliteTime).toFixed(2);
-    console.log(`  → SQLite is ${speedup}x faster`);
-  }, 60000);
-
-  it(`saveRequestUsage ${N_ITEMS} entries`, async () => {
-    console.log(`\n[saveRequestUsage ${N_ITEMS}]`);
-
-    const sqliteTime = await bench("SQLite saveRequestUsage", async () => {
-      for (let i = 0; i < N_ITEMS; i++) {
-        await sqliteDb.saveRequestUsage({
-          provider: "openai", model: `m-${i % 10}`, connectionId: `c-${i % 5}`,
-          tokens: { prompt_tokens: 100 + i, completion_tokens: 50 + i },
-          endpoint: "/v1/chat/completions", status: "ok",
-        });
-      }
-    });
-
-    const lowdbTime = await bench("Lowdb push history + write", async () => {
-      lowDb.data.usageHistory = [];
-      for (let i = 0; i < N_ITEMS; i++) {
-        lowDb.data.usageHistory.push({
-          timestamp: new Date().toISOString(), provider: "openai", model: `m-${i % 10}`,
-          connectionId: `c-${i % 5}`, tokens: { prompt_tokens: 100 + i, completion_tokens: 50 + i },
-          endpoint: "/v1/chat/completions", status: "ok", cost: 0,
-        });
-        await lowDb.write();
-      }
-    });
-
-    const speedup = (lowdbTime / sqliteTime).toFixed(2);
-    console.log(`  → SQLite is ${speedup}x faster`);
-  }, 120000);
-
-  it(`getUsageStats(24h) repeat 50x`, async () => {
-    console.log(`\n[getUsageStats(24h) x 50]`);
-
-    const sqliteTime = await bench("SQLite getUsageStats(24h)", async () => {
-      for (let i = 0; i < 50; i++) await sqliteDb.getUsageStats("24h");
-    });
-
-    const lowdbTime = await bench("Lowdb read + aggregate", async () => {
-      for (let i = 0; i < 50; i++) {
-        await lowDb.read();
-        const cutoff = Date.now() - 86400000;
-        const hist = lowDb.data.usageHistory.filter((h) => new Date(h.timestamp).getTime() >= cutoff);
-        const stats = { byProvider: {}, byModel: {} };
-        for (const e of hist) {
-          if (!stats.byProvider[e.provider]) stats.byProvider[e.provider] = { requests: 0 };
-          stats.byProvider[e.provider].requests++;
-        }
-      }
-    });
-
-    const speedup = (lowdbTime / sqliteTime).toFixed(2);
-    console.log(`  → SQLite is ${speedup}x faster`);
-  }, 60000);
+  },60000);
 });

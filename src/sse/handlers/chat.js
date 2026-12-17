@@ -1,3 +1,8 @@
+import { withRequestAdmission } from "../services/requestAdmission.js";
+import { claimAccountCircuit, settleAccountCircuit } from "@/lib/db/repos/accountCircuitRepo.js";
+import { resolveSmartChoice, smartSessionOptions } from "../services/systemoneRouter.js";
+import { enforceKeyTarget } from "../services/keyPolicy.js";
+import { getKeyAccessContext, enforceKeyAccess } from "../services/keyAccess.js";
 import "open-sse/index.js";
 import { randomUUID } from "node:crypto";
 
@@ -16,10 +21,10 @@ import { DEFAULT_HEADROOM_URL } from "@/lib/headroom/detect";
 import { getTransform as getPxpipeTransform } from "@/lib/pxpipe/loader.js";
 import { appendPxpipeEvent } from "@/lib/pxpipe/events.js";
 import { errorResponse, unavailableResponse } from "open-sse/utils/error.js";
-import { handleComboChat, handleFusionChat, detectRequiredCapabilities } from "open-sse/services/combo.js";
-import { augmentModelsWithCapacityAdapter, withCapacityAdapterStripping, getActiveAdapterStrategy } from "open-sse/services/capacityAdapter.js";
+import { handleComboChat, handleFusionChat } from "open-sse/services/combo.js";
 import { handleBypassRequest } from "open-sse/utils/bypassHandler.js";
 import { HTTP_STATUS } from "open-sse/config/runtimeConfig.js";
+import { isUnofficialAntigravityProxyEnabled } from "open-sse/providers/shared.js";
 import { detectFormatByEndpoint } from "open-sse/translator/formats.js";
 import * as log from "../utils/logger.js";
 import { updateProviderCredentials, checkAndRefreshToken } from "../services/tokenRefresh.js";
@@ -28,6 +33,7 @@ import { stripModelContextMarker } from "open-sse/utils/modelMarkers.js";
 import { saveRequestDetail } from "@/lib/usageDb.js";
 import { traceSnapshot } from "@/lib/observability/trace.js";
 import { createRetryBudget, beginAttempt, isBudgetExhausted, budgetResponse, recordOutcome } from "../services/intelligentRouting.js";
+import { withComboConcurrency } from "../services/comboConcurrency.js";
 
 /**
  * Handle chat completion request
@@ -35,6 +41,10 @@ import { createRetryBudget, beginAttempt, isBudgetExhausted, budgetResponse, rec
  * Format detection and translation handled by translator
  */
 export async function handleChat(request, clientRawRequest = null) {
+  return withRequestAdmission(request, scoped=>handleChatAdmitted(scoped, clientRawRequest));
+}
+
+async function handleChatAdmitted(request, clientRawRequest = null) {
   let body;
   try {
     body = await request.json();
@@ -90,12 +100,19 @@ export async function handleChat(request, clientRawRequest = null) {
     return errorResponse(HTTP_STATUS.BAD_REQUEST, "Missing model");
   }
 
+  const policyError = await enforceKeyTarget(request, modelStr);
+  if (policyError) return policyError;
+
+  // Per-key model/provider access control (upstream keyAccess feature).
+  const keyAccessDenied = await enforceKeyAccess(await getKeyAccessContext(request), modelStr);
+  if (keyAccessDenied) return keyAccessDenied;
+
   // Bypass naming/warmup requests before combo rotation to avoid wasting rotation slots
   const userAgent = request?.headers?.get("user-agent") || "";
   const bypassResponse = handleBypassRequest(body, modelStr, userAgent, !!settings.ccFilterNaming);
   if (bypassResponse) return bypassResponse.response || bypassResponse;
 
-  const requiredCapabilities = detectRequiredCapabilities(body);
+  // An explicitly selected model or Combo never opts into a global model pool.
 
   // One parent trace represents the original client request. It is passed
   // out-of-band, never added to the model payload dispatched to providers.
@@ -110,70 +127,63 @@ export async function handleChat(request, clientRawRequest = null) {
     const comboSpecificStrategy = comboStrategies[modelStr]?.fallbackStrategy;
     const comboStrategy = comboSpecificStrategy || settings.comboStrategy || "fallback";
     routeGroup.strategy = comboStrategy;
-    const augmentedModels = augmentModelsWithCapacityAdapter(comboModels, requiredCapabilities, settings);
-    const adapterAdded = augmentedModels.filter((m) => !comboModels.includes(m));
+    // Only models explicitly saved in this Combo can be dispatched.
+    const allowedModels = [...comboModels];
 
     if (comboStrategy === "fusion") {
       log.info("CHAT", `Combo "${modelStr}" with ${comboModels.length} models (strategy: fusion)`);
-      return handleFusionChat({
-        body,
-        models: comboModels,
-        handleSingleModel: (b, m, isPanel) => {
-          let cleanRawReq = clientRawRequest;
-          if (isPanel && clientRawRequest) {
-            const { tools, tool_choice, ...cleanBody } = clientRawRequest.body || {};
-            cleanRawReq = { ...clientRawRequest, body: cleanBody };
-          }
-          return handleSingleModelChat(b, m, cleanRawReq, request, apiKey, routeGroup);
-        },
-        log,
+      return withComboConcurrency({
         comboName: modelStr,
-        judgeModel: comboStrategies[modelStr]?.judgeModel,
-        tuning: comboStrategies[modelStr]?.fusionTuning,
-        cooldownPolicy: settings.comboModelCooldownPolicy,
+        policy: comboStrategies[modelStr]?.concurrency,
+        signal: request?.signal,
+        requestId: routeGroup.parentTraceId,
+        log,
+        run: signal => handleFusionChat({
+          body,
+          models: comboModels,
+          handleSingleModel: (b, m, isPanel) => {
+            let cleanRawReq = clientRawRequest;
+            if (isPanel && clientRawRequest) {
+              const { tools, tool_choice, ...cleanBody } = clientRawRequest.body || {};
+              cleanRawReq = { ...clientRawRequest, body: cleanBody };
+            }
+            return handleSingleModelChat(b, m, cleanRawReq, {url:request.url,headers:request.headers,signal}, apiKey, routeGroup);
+          },
+          log,
+          comboName: modelStr,
+          judgeModel: comboStrategies[modelStr]?.judgeModel,
+          tuning: comboStrategies[modelStr]?.fusionTuning,
+          cooldownPolicy: settings.comboModelCooldownPolicy,
+        }),
       });
     }
 
     const comboStickyLimit = settings.comboStickyRoundRobinLimit;
-    log.info("CHAT", `Combo "${modelStr}" with ${augmentedModels.length} models (strategy: ${comboStrategy}, sticky: ${comboStickyLimit})`);
-    return handleComboChat({
-      body,
-      models: augmentedModels,
-      handleSingleModel: withCapacityAdapterStripping(
-        (b, m) => handleSingleModelChat(b, m, clientRawRequest, request, apiKey, routeGroup),
-        adapterAdded
-      ),
-      log,
+    log.info("CHAT", `Combo "${modelStr}" with ${allowedModels.length} allowed models (strategy: ${comboStrategy}, sticky: ${comboStickyLimit})`);
+    return withComboConcurrency({
       comboName: modelStr,
-      comboStrategy,
-      comboStickyLimit,
-      retryBudget: routeGroup.retryBudget,
-      routingGroup: routeGroup,
-      cooldownPolicy: settings.comboModelCooldownPolicy,
+      policy: comboStrategies[modelStr]?.concurrency,
+      signal: request?.signal,
+      requestId: routeGroup.parentTraceId,
+      log,
+      run: signal => handleComboChat({
+        body,
+        models: allowedModels,
+        handleSingleModel: (b, m) => handleSingleModelChat(b, m, clientRawRequest, {url:request.url,headers:request.headers,signal}, apiKey, routeGroup),
+        log,
+        comboName: modelStr,
+        comboStrategy,
+        ...smartSessionOptions(request, body, apiKey, comboStrategies[modelStr]?.smartRouting),
+        resolveSmart: (requestBody, models) => resolveSmartChoice({body:requestBody,models,policy:comboStrategies[modelStr]?.smartRouting,signal,log,apiKey,request}),
+        comboStickyLimit,
+        retryBudget: routeGroup.retryBudget,
+        routingGroup: routeGroup,
+        cooldownPolicy: settings.comboModelCooldownPolicy,
+      }),
     });
   }
 
-  // Single model request — may still switch to a capacity-adapter model if the
-  // target lacks a capability the request needs (e.g. no vision, request has an image).
-  const soloAugmented = augmentModelsWithCapacityAdapter([modelStr], requiredCapabilities, settings);
-  if (soloAugmented.length > 1) {
-    const adapterAdded = soloAugmented.filter((m) => m !== modelStr);
-    log.info("CHAT", `Capacity adapter for [${[...requiredCapabilities].join(",")}] on "${modelStr}" → trying ${soloAugmented.join(", ")}`);
-    return handleComboChat({
-      body,
-      models: soloAugmented,
-      handleSingleModel: withCapacityAdapterStripping(
-        (b, m) => handleSingleModelChat(b, m, clientRawRequest, request, apiKey, routeGroup),
-        adapterAdded
-      ),
-      log,
-      comboName: modelStr,
-      comboStrategy: getActiveAdapterStrategy(requiredCapabilities, settings),
-      retryBudget: routeGroup.retryBudget,
-      routingGroup: routeGroup,
-      cooldownPolicy: settings.comboModelCooldownPolicy,
-    });
-  }
+  // Strict direct routing: never substitute a different model implicitly.
 
   return handleSingleModelChat(body, modelStr, clientRawRequest, request, apiKey, routeGroup);
 }
@@ -216,9 +226,8 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       const comboSpecificStrategy = comboStrategies[modelStr]?.fallbackStrategy;
       const comboStrategy = comboSpecificStrategy || chatSettings.comboStrategy || "fallback";
       routeGroup.strategy = comboStrategy;
-      const requiredCapabilities = detectRequiredCapabilities(body);
-      const augmentedModels = augmentModelsWithCapacityAdapter(comboModels, requiredCapabilities, chatSettings);
-      const adapterAdded = augmentedModels.filter((m) => !comboModels.includes(m));
+      // Nested Combo also honors only its own configured member list.
+      const allowedModels = [...comboModels];
 
       if (comboStrategy === "fusion") {
         log.info("CHAT", `Combo "${modelStr}" with ${comboModels.length} models (strategy: fusion)`);
@@ -242,17 +251,16 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       }
 
       const comboStickyLimit = chatSettings.comboStickyRoundRobinLimit;
-      log.info("CHAT", `Combo "${modelStr}" with ${augmentedModels.length} models (strategy: ${comboStrategy}, sticky: ${comboStickyLimit})`);
+      log.info("CHAT", `Combo "${modelStr}" with ${allowedModels.length} allowed models (strategy: ${comboStrategy}, sticky: ${comboStickyLimit})`);
       return handleComboChat({
         body,
-        models: augmentedModels,
-        handleSingleModel: withCapacityAdapterStripping(
-          (b, m) => handleSingleModelChat(b, m, clientRawRequest, request, apiKey, routeGroup),
-          adapterAdded
-        ),
+        models: allowedModels,
+        handleSingleModel: (b, m) => handleSingleModelChat(b, m, clientRawRequest, request, apiKey, routeGroup),
         log,
         comboName: modelStr,
         comboStrategy,
+        ...smartSessionOptions(request, body, apiKey, comboStrategies[modelStr]?.smartRouting),
+        resolveSmart: (requestBody, models) => resolveSmartChoice({body:requestBody,models,policy:comboStrategies[modelStr]?.smartRouting,signal:request?.signal,log,apiKey,request}),
         comboStickyLimit,
         retryBudget: routeGroup.retryBudget,
         routingGroup: routeGroup,
@@ -272,6 +280,12 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
   }
 
   const { provider, model } = modelInfo;
+
+  // Protect consumer Antigravity subscriptions from unsupported third-party
+  // OAuth routing, including Combo/fallback and forwarded IDE requests.
+  if (provider === "antigravity" && !isUnofficialAntigravityProxyEnabled()) {
+    return errorResponse(HTTP_STATUS.FORBIDDEN, "Antigravity consumer OAuth routing is disabled to protect the Google account. Use the official Antigravity IDE or configure Gemini through a supported Google AI Studio / Gemini Enterprise API key.");
+  }
 
   // Routing shown in the unified "▶" line (client model → provider/model)
 
@@ -344,12 +358,36 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
 
     // Enforce the original-request total provider attempt budget, not a per-model
     // retry count. Shadow defaults to nonblocking for existing client behavior.
+    if (request?.signal?.aborted) return errorResponse(499, "Request aborted");
+    const distributedCircuit = process.env.TOPROUTER_DISTRIBUTED_CIRCUIT_ENABLED === "true";
+    let circuitLease = null;
+    if (distributedCircuit) {
+      const admission = await claimAccountCircuit(provider, model, credentials.connectionId);
+      if (!admission.allowed) {
+        excludeConnectionIds.add(credentials.connectionId);
+        lastError = "Provider account circuit is open";
+        lastStatus = 503;
+        continue;
+      }
+      circuitLease = admission.lease;
+    }
     const attempt = beginAttempt(routeGroup.retryBudget);
-    if (!attempt.allowed) return budgetResponse(routeGroup.retryBudget);
+    if (!attempt.allowed) {
+      await settleAccountCircuit(circuitLease,499);
+      return budgetResponse(routeGroup.retryBudget);
+    }
+    let outcomeRecorded = false;
+    const recordAttemptOutcome = (status, latencyMs, ttftMs) => {
+      if (outcomeRecorded) return Promise.resolve();
+      outcomeRecorded = true;
+      recordOutcome({provider,model,connectionId:credentials.connectionId,status,latencyMs,ttftMs});
+      return settleAccountCircuit(circuitLease,status).catch(() => log.warn("ROUTING","Circuit settlement failed"));
+    };
     // Use shared chatCore
     const chatSettings = await getSettings();
     const providerThinking = (chatSettings.providerThinking || {})[provider] || null;
-    const result = await handleChatCore({
+    let result;
+    try { result = await handleChatCore({
       routeGroup,
       body: { ...body, model: `${provider}/${model}` },
       modelInfo: { provider, model },
@@ -361,6 +399,9 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       apiKey,
       ccFilterNaming: !!chatSettings.ccFilterNaming,
       rtkEnabled: !!chatSettings.rtkEnabled,
+      customPromptEnabled: !!chatSettings.customPromptEnabled,
+      customPrompt: chatSettings.customPrompt || "",
+      reaAllowEnabled: !!chatSettings.reaAllowEnabled,
       headroomEnabled: !!chatSettings.headroomEnabled,
       headroomUrl: chatSettings.headroomUrl || DEFAULT_HEADROOM_URL,
       headroomCompressUserMessages: !!chatSettings.headroomCompressUserMessages,
@@ -376,6 +417,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       pxpipeTransform: chatSettings.pxpipeEnabled ? await getPxpipeTransform() : null,
       onPxpipeEvent: appendPxpipeEvent,
       providerThinking,
+      providerOverrides: chatSettings.providerOverrides?.[provider] || null,
       // Detect source format by endpoint + body
       sourceFormatOverride: request?.url ? detectFormatByEndpoint(new URL(request.url).pathname, body) : null,
       onCredentialsRefreshed: async (newCreds) => {
@@ -385,31 +427,31 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
           testStatus: "active"
         });
       },
-      onRoutingFailed: ({ status }) => recordOutcome({
-        provider, model, connectionId: credentials.connectionId, status: status || 504,
-        latencyMs: Date.now() - requestStartedAt,
-      }),
-      onRoutingComplete: ({ latencyMs, ttftMs }) => recordOutcome({
-        provider, model, connectionId: credentials.connectionId, status: 200, latencyMs, ttftMs,
-      }),
+      signal: request?.signal,
+      onDisconnect: () => { void recordAttemptOutcome(499); },
+      onRoutingFailed: ({ status }) => { void recordAttemptOutcome(status || 504, Date.now() - requestStartedAt); },
+      onRoutingComplete: ({ latencyMs, ttftMs }) => { void recordAttemptOutcome(200, latencyMs, ttftMs); },
       onRequestSuccess: async () => {
         await clearAccountError(credentials.connectionId, credentials, model);
         // "Consecutive" strikes: a success clears the breaker for this pair.
         clearAntigravityStrikes(credentials.connectionId, model);
       }
-    });
+    }); } catch (error) {
+      await recordAttemptOutcome(request?.signal?.aborted ? 499 : 502, Date.now()-requestStartedAt);
+      throw error;
+    }
 
     if (result.success) {
       // Streaming outcomes are recorded at true stream completion, not at HTTP
       // 200 headers. Non-streaming responses are complete at this point.
       if (!(result.response.headers.get("content-type") || "").includes("text/event-stream")) {
-        recordOutcome({provider,model,connectionId:credentials.connectionId,status:200,
-          latencyMs:Date.now()-requestStartedAt});
+        await recordAttemptOutcome(200, Date.now()-requestStartedAt);
       }
       return result.response;
     }
-    recordOutcome({provider,model,connectionId:credentials.connectionId,status:result.status||result.response?.status||502,
-      latencyMs:Date.now()-requestStartedAt});
+    const attemptStatus=result.status||result.response?.status||502;
+    await recordAttemptOutcome(attemptStatus, Date.now()-requestStartedAt);
+    if (attemptStatus===499 || request?.signal?.aborted) return result.response;
 
     // Antigravity 409/429: refresh live quota to get exact resetAt before locking
     let quotaResetMs = null;

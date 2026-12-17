@@ -134,8 +134,8 @@ async function autoStartMitm(settings) {
     if (mitmStatus.running) return;
 
     const password = await loadEncryptedPassword();
-    if (!password && process.platform !== "win32") {
-      console.log("[InitApp] MITM was enabled but no saved password found, skipping auto-start");
+    if (!password && process.platform !== "win32" && Number(process.env.MITM_PORT || 443) < 1024) {
+      console.log("[InitApp] MITM needs a sudo password for its privileged listening port");
       return;
     }
 

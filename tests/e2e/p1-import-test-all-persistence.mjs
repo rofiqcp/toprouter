@@ -1,3 +1,4 @@
+import { firstRow } from "../../src/lib/db/queryResults.js";
 import assert from "node:assert/strict";
 import http from "node:http";
 import {spawn} from "node:child_process";
@@ -6,7 +7,7 @@ import {createProviderConnection} from "../../src/lib/db/repos/connectionsRepo.j
 import {modelDb,modelCatalog,saveCatalogTest} from "../../src/lib/models/modelControl.js";
 import {createJob,getJob} from "../../src/lib/models/modelJobs.js";
 
-if(process.env.POSTGRES_ENABLED!=="false"||!process.env.DATA_DIR?.includes("p1-persist-e2e-"))throw Error("Isolated SQLite only");
+if(!process.env.DATABASE_URL || !new URL(process.env.DATABASE_URL).pathname.endsWith("_test") || !/search_path=tr_test_/.test(new URL(process.env.DATABASE_URL).searchParams.get("options")||"")) throw Error("Isolated PostgreSQL test schema required");
 const nap=ms=>new Promise(r=>setTimeout(r,ms));
 const until=async(fn,limit=45000)=>{const deadline=Date.now()+limit;while(Date.now()<deadline){const v=await fn();if(v)return v;await nap(40)}throw Error("Timed out waiting for worker");};
 const models=Array.from({length:12},(_,i)=>"m"+String(i).padStart(3,"0"));
@@ -66,7 +67,7 @@ async function reopenWithNewProcess(){
  let out="",err="";p.stdout.on("data",x=>out+=x);p.stderr.on("data",x=>err+=x);
  const [exit]=await once(p,"exit");assert.equal(exit,0,err.slice(0,500));
  const line=out.split("\n").find(x=>x.startsWith("FRESH_PROCESS_DB "));
- assert.ok(line,"Fresh process did not read SQLite");
+ assert.ok(line,"Fresh process did not read PostgreSQL");
  return JSON.parse(line.slice("FRESH_PROCESS_DB ".length));
 }
 try{
@@ -78,10 +79,15 @@ try{
  assert.equal(import1.options.maxModels,10000,"Import All must not truncate provider accounts using Test All limit");
  slowSecondImport=true;start();
  await until(()=>secondImportSeen);
- await stop();
- const running=await db.get("SELECT COUNT(*) AS n FROM modeljobitems WHERE jobid=? AND state='running'",[import1.id]);
+ // Simulate an actual abrupt crash, rather than allowing a graceful shutdown
+ // to finish the metadata request before the interrupted-state assertion.
+ const crashed=worker;worker=null;
+ const exited=once(crashed,"exit");
+ crashed.kill("SIGKILL");
+ await exited;
+ const running=await db.query("SELECT COUNT(*) AS n FROM modeljobitems WHERE jobid=$1 AND state='running'",[import1.id]).then(firstRow);
  assert.ok(Number(running.n)>=1,"Kill worker while second metadata request in flight");
- await db.run("UPDATE modeljobs SET leaseuntil='1' WHERE id=?",[import1.id]);
+ await db.query("UPDATE modeljobs SET leaseuntil='1' WHERE id=$1",[import1.id]);
  slowSecondImport=false;start();
  const finishedImport=await completion(import1.id);
  assert.equal(finishedImport.state,"completed");
@@ -96,7 +102,7 @@ try{
 
  const preserved="fixture-persist/m003";
  await saveCatalogTest(preserved,{ok:true,latencyMs:77});
- await db.run("UPDATE modelcatalog SET enabled=0 WHERE id=?",["fixture-persist/m002"]);
+ await db.query("UPDATE modelcatalog SET enabled=0 WHERE id=$1",["fixture-persist/m002"]);
  const {job:import2}=await createJob("import-all",{maxModels:1});
  const importAgain=await completion(import2.id);
  assert.equal(importAgain.state,"completed");

@@ -25,7 +25,7 @@ export async function GET(request) {
     const startDate = searchParams.get("startDate");
     const endDate = searchParams.get("endDate");
     
-    if (page < 1) {
+    if (!Number.isSafeInteger(page) || page < 1 || !Number.isSafeInteger((page - 1) * pageSize)) {
       return NextResponse.json(
         { error: "Page must be >= 1" },
         { status: 400 }
@@ -39,6 +39,12 @@ export async function GET(request) {
       );
     }
     
+    if ((startDate && !Number.isFinite(Date.parse(startDate))) ||
+        (endDate && !Number.isFinite(Date.parse(endDate))) ||
+        (startDate && endDate && Date.parse(startDate) > Date.parse(endDate))) {
+      return NextResponse.json({ error: "Invalid date range" }, { status: 400 });
+    }
+
     const filter = {
       page,
       pageSize

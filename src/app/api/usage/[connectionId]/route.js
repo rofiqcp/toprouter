@@ -1,9 +1,12 @@
+import { storeProviderQuota } from "@/lib/db/repos/providerQuotaRepo.js";
 // Ensure proxyFetch is loaded to patch globalThis.fetch
 import "open-sse/index.js";
 
 import { getProviderConnectionById, updateProviderConnection } from "@/lib/localDb";
 import { getUsageForProvider } from "open-sse/services/usage.js";
+import { getConnectionUsageWindows } from "@/lib/db/repos/usageRepo";
 import { getExecutor } from "open-sse/executors/index.js";
+import { isUnofficialAntigravityProxyEnabled } from "open-sse/providers/shared.js";
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
 import { USAGE_APIKEY_PROVIDERS } from "@/shared/constants/providers";
 
@@ -21,6 +24,9 @@ function isAuthExpiredMessage(usage) {
  * @returns Promise<{ connection, refreshed: boolean }>
  */
 export async function refreshAndUpdateCredentials(connection, force = false, proxyOptions = null) {
+  if (connection.provider === "antigravity" && !isUnofficialAntigravityProxyEnabled()) {
+    return { connection, refreshed: false };
+  }
   const executor = getExecutor(connection.provider);
 
   // Build credentials object from connection
@@ -141,22 +147,15 @@ export async function GET(request, { params }) {
     const isApikeyEligible =
       isApikeyAuth && USAGE_APIKEY_PROVIDERS.includes(connection.provider);
 
-    if (!isOAuth && !isApikeyEligible) {
+    const isLease = connection.authType === "mcode-lease" && ["minimax-code","minimax-code-global"].includes(connection.provider);
+    if (!isOAuth && !isApikeyEligible && !isLease) {
       return Response.json({ message: "Usage not available for this connection" });
     }
 
-    // Resolve connection proxy config; force strictProxy=false so quota/refresh fall back to direct on failure
-    const proxyConfig = await resolveConnectionProxyConfig(connection.providerSpecificData);
-    const proxyOptions = {
-      connectionProxyEnabled: proxyConfig.connectionProxyEnabled === true,
-      connectionProxyUrl: proxyConfig.connectionProxyUrl || "",
-      connectionNoProxy: proxyConfig.connectionNoProxy || "",
-      vercelRelayUrl: proxyConfig.vercelRelayUrl || "",
-      strictProxy: false,
-    };
+    const proxyOptions = await resolveConnectionProxyConfig(connection.providerSpecificData);
 
     // Refresh credentials only for OAuth connections (apikey has no token refresh)
-    if (isOAuth) {
+    if (isOAuth && !["qwen-cli", "codebuddy"].includes(connection.provider)) {
       try {
         const result = await refreshAndUpdateCredentials(connection, false, proxyOptions);
         connection = result.connection;
@@ -183,7 +182,14 @@ export async function GET(request, { params }) {
       }
     }
 
-    return Response.json(usage);
+    if (["qwen-cli", "codebuddy", "codebuddy-cn", "codebuddy-intl"].includes(connection.provider)) {
+      try { usage.localUsage = await getConnectionUsageWindows(connection.id); }
+      catch { usage.localUsage = null; }
+    }
+    // Do not refresh upstream solely for routing; share the observed dashboard snapshot.
+    try { usage.normalizedQuota = await storeProviderQuota(connection,usage); }
+    catch { console.warn("[Usage] Normalized quota persistence unavailable"); }
+    return Response.json(usage, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     const provider = connection?.provider ?? "unknown";
     console.warn(`[Usage] ${provider}: ${error.message}`);

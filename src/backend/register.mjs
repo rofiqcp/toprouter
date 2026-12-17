@@ -69,12 +69,4 @@ export function resolve(specifier, context, nextResolve) {
 }
 `;
 
-import { writeFileSync, mkdirSync, existsSync } from "node:fs";
-import { tmpdir } from "node:os";
-
-const tmpDir = resolve(tmpdir(), "toprouter-backend");
-if (!existsSync(tmpDir)) mkdirSync(tmpDir, { recursive: true });
-const hookPath = resolve(tmpDir, "alias-loader.mjs");
-writeFileSync(hookPath, hookCode);
-
-register(pathToFileURL(hookPath));
+register("data:text/javascript;base64," + Buffer.from(hookCode).toString("base64"));

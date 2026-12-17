@@ -1,6 +1,7 @@
-import { getAdapter } from "../driver.js";
+import { firstRow, withTransaction } from "../queryResults.js";
+import { getDatabase } from "../driver.js";
 import { parseJson, stringifyJson } from "../helpers/jsonCol.js";
-import { makeKv } from "../helpers/kvStore.js";
+import { makeKv, lockKv } from "../helpers/kvStore.js";
 
 const pricingKv = makeKv("pricing");
 const CACHE_TTL_MS = 5000;
@@ -58,17 +59,18 @@ export async function getPricingForModel(provider, model) {
 
 // Atomic merge inside transaction (per-provider read-modify-write)
 export async function updatePricing(pricingData) {
-  const db = await getAdapter();
-  await db.transaction(async (tx) => {
+  const db = await getDatabase();
+  await withTransaction(db, async (tx) => {
+    await lockKv(tx, "pricing");
     for (const [provider, models] of Object.entries(pricingData)) {
-      const row = await tx.get(`SELECT value FROM kv WHERE scope = 'pricing' AND key = ?`, [provider]);
+      const row = await tx.query("SELECT value FROM kv WHERE scope = 'pricing' AND key = $1", [provider]).then(firstRow);
       const current = row ? (parseJson(row.value, {}) || {}) : {};
       const merged = { ...current };
       for (const [model, pricing] of Object.entries(models)) {
         merged[model] = pricing;
       }
-      await tx.run(
-        `INSERT INTO kv(scope, key, value) VALUES('pricing', ?, ?) ON CONFLICT(scope, key) DO UPDATE SET value = excluded.value`,
+      await tx.query(
+        "INSERT INTO kv(scope, key, value) VALUES('pricing', $1, $2) ON CONFLICT(scope, key) DO UPDATE SET value = excluded.value",
         [provider, stringifyJson(merged)]
       );
     }
@@ -79,20 +81,21 @@ export async function updatePricing(pricingData) {
 
 export async function resetPricing(provider, model) {
   if (!provider) return await getUserPricing();
-  const db = await getAdapter();
-  await db.transaction(async (tx) => {
+  const db = await getDatabase();
+  await withTransaction(db, async (tx) => {
+    await lockKv(tx, "pricing");
     if (!model) {
-      await tx.run(`DELETE FROM kv WHERE scope = 'pricing' AND key = ?`, [provider]);
+      await tx.query("DELETE FROM kv WHERE scope = 'pricing' AND key = $1", [provider]);
       return;
     }
-    const row = await tx.get(`SELECT value FROM kv WHERE scope = 'pricing' AND key = ?`, [provider]);
+    const row = await tx.query("SELECT value FROM kv WHERE scope = 'pricing' AND key = $1", [provider]).then(firstRow);
     const current = row ? (parseJson(row.value, {}) || {}) : {};
     delete current[model];
     if (Object.keys(current).length === 0) {
-      await tx.run(`DELETE FROM kv WHERE scope = 'pricing' AND key = ?`, [provider]);
+      await tx.query("DELETE FROM kv WHERE scope = 'pricing' AND key = $1", [provider]);
     } else {
-      await tx.run(
-        `INSERT INTO kv(scope, key, value) VALUES('pricing', ?, ?) ON CONFLICT(scope, key) DO UPDATE SET value = excluded.value`,
+      await tx.query(
+        "INSERT INTO kv(scope, key, value) VALUES('pricing', $1, $2) ON CONFLICT(scope, key) DO UPDATE SET value = excluded.value",
         [provider, stringifyJson(current)]
       );
     }
@@ -102,7 +105,11 @@ export async function resetPricing(provider, model) {
 }
 
 export async function resetAllPricing() {
-  await pricingKv.clear();
+  const db = await getDatabase();
+  await withTransaction(db, async tx => {
+    await lockKv(tx, "pricing");
+    await tx.query("DELETE FROM kv WHERE scope = 'pricing'");
+  });
   invalidate();
   return {};
 }

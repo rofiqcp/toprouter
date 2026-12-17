@@ -6,6 +6,7 @@ import { resolveOllamaLocalHost, resolveXiaomiTokenplanBaseUrl, PROVIDERS } from
 import { openaiToCommandCodeRequest } from "open-sse/translator/request/openai-to-commandcode.js";
 import { resolveQoderCredentials, resolveQoderModels } from "open-sse/services/qoderModels.js";
 import { normalizeProviderId } from "@/lib/providerNormalization";
+import { createNousApiKeyProbe, isNousApiKeyAccepted, getNousApiKeyValidationError } from "open-sse/services/nous.js";
 import { exchangeIbmCloudApiKey, resolveWatsonxBase } from "open-sse/executors/ibm-watsonx.js";
 
 // Probe a webSearch/webFetch provider using its searchConfig/fetchConfig.
@@ -233,6 +234,21 @@ export async function POST(request) {
           valid: isValid,
           error: isValid ? null : "Invalid API key or Azure configuration",
         });
+      }
+
+      if (provider === "fal-ai") {
+        const res = await fetch("https://api.fal.ai/v1/models?limit=1", {
+          headers: { Authorization: `Key ${apiKey}` },
+          signal: AbortSignal.timeout(8000),
+        });
+        return NextResponse.json({ valid: res.ok, error: res.ok ? null :
+          ([401, 403].includes(res.status) ? "Invalid API key" : `Unable to verify API key (Fal returned ${res.status})`) });
+      }
+      if (provider === "nous") {
+        const probe = createNousApiKeyProbe(apiKey);
+        const res = await fetch(probe.url, { ...probe.options, signal: AbortSignal.timeout(8000) });
+        const valid = isNousApiKeyAccepted(res.status);
+        return NextResponse.json({ valid, error: valid ? null : getNousApiKeyValidationError(res.status) });
       }
 
       // Generic probe for webSearch/webFetch providers (config-driven)
@@ -473,6 +489,25 @@ export async function POST(request) {
           } else {
             isValid = res.ok;
           }
+          break;
+        }
+
+        case "opencode-zen": {
+          // The public catalog is not proof of authentication. Test the
+          // selected paid API connection only when requested by the user.
+          const res = await fetch(PROVIDERS[provider].baseUrl, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "Authorization": `Bearer ${apiKey}` },
+            body: JSON.stringify({
+              model: getDefaultModel("ocz"),
+              messages: [{ role: "user", content: "ping" }],
+              max_tokens: 1,
+              stream: false,
+            }),
+            signal: AbortSignal.timeout(8000),
+            redirect: "error",
+          });
+          isValid = res.ok;
           break;
         }
 

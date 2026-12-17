@@ -4,6 +4,7 @@ import { applyOutboundProxyEnv } from "@/lib/network/outboundProxy";
 let initialized = false;
 
 export async function ensureOutboundProxyInitialized() {
+  if (process.env.TOPROUTER_PROCESS_ROLE === "frontend") return false;
   if (initialized) return true;
 
   try {
@@ -18,8 +19,9 @@ export async function ensureOutboundProxyInitialized() {
 }
 
 // Defer init so HTTP server accepts connections first
-setImmediate(() => {
-  ensureOutboundProxyInitialized().catch(console.log);
-});
+if (!["phase-production-build","phase-export","phase-static"].includes(process.env.NEXT_PHASE)
+    && process.env.TOPROUTER_PROCESS_ROLE !== "frontend") {
+  setImmediate(() => {ensureOutboundProxyInitialized().catch(console.log);});
+}
 
 export default ensureOutboundProxyInitialized;

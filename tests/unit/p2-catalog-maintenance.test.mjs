@@ -14,7 +14,7 @@ test("P2 catalog scheduler is disabled by default and only opt-in intervals acce
  assert.ok(enabled.nextAtMs>Date.now());
  assert.equal(await claimDueMaintenance(),false);
  const db=await modelDb();
- await db.run("UPDATE modelmaintenanceconfig SET nextatms='1' WHERE id='catalog'");
+ await db.query("UPDATE modelmaintenanceconfig SET nextatms='1' WHERE id='catalog'");
  assert.equal(await claimDueMaintenance(),true);
  assert.equal(await claimDueMaintenance(),false);
  assert.equal(await retryFailedMaintenanceClaim(),true);

@@ -5,8 +5,7 @@ import {once} from "node:events";
 import {saveCatalog} from "../../src/lib/models/modelControl.js";
 import {createJob,jobAction,getJob} from "../../src/lib/models/modelJobs.js";
 import {readRunSamples,benchmarkDb} from "../../src/lib/models/benchmarkRepo.js";
-if(process.env.POSTGRES_ENABLED!=="false"||!process.env.DATA_DIR?.includes("p2-worker-paused-"))
- throw Error("Use isolated P2 pause fixture database only");
+if(!process.env.DATABASE_URL || !new URL(process.env.DATABASE_URL).pathname.endsWith("_test") || !/search_path=tr_test_/.test(new URL(process.env.DATABASE_URL).searchParams.get("options")||"")) throw Error("Isolated PostgreSQL test schema required");
 let active=0,maxActive=0,calls=0;
 const server=http.createServer(async(req,res)=>{
  if(req.url!=="/api/benchmark/probe"||req.method!=="POST"){res.writeHead(404).end("{}");return}

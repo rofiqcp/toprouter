@@ -8,7 +8,6 @@
  */
 
 import express from "express";
-import cors from "cors";
 import { expressToWebRequest, webResponseToExpress } from "./adapter.js";
 import { createRateLimitMiddleware } from "./middleware/rateLimit.js";
 
@@ -17,35 +16,32 @@ import { handleChat } from "../sse/handlers/chat.js";
 import { handleStt } from "../sse/handlers/stt.js";
 import { handleTts } from "../sse/handlers/tts.js";
 import { handleEmbeddings } from "../sse/handlers/embeddings.js";
+import { handleSystemone } from "../sse/handlers/systemone.js";
 import { handleImageGeneration } from "../sse/handlers/imageGeneration.js";
 import { handleImageEdit } from "../sse/handlers/imageEdit.js";
 import { handleSearch } from "../sse/handlers/search.js";
 import { handleFetch } from "../sse/handlers/fetch.js";
-import { handleVideoGeneration } from "../sse/handlers/videoGeneration.js";
+import {
+  handleVideoGeneration,
+  handleVideoCreate,
+  handleVideoGet,
+} from "../sse/handlers/videoGeneration.js";
+import { GET as handleModels } from "../app/api/v1/models/route.js";
+import { GET as handleModelsInfo } from "../app/api/v1/models/info/route.js";
+import { GET as handleModelDetail } from "../app/api/v1/models/[...model]/route.js";
+import { POST as handleCountTokens } from "../app/api/v1/messages/count_tokens/route.js";
+import { POST as handleResponsesCompact } from "../app/api/v1/responses/compact/route.js";
+import { GET as handleAudioVoices } from "../app/api/v1/audio/voices/route.js";
+import { GET as handleV1BetaModels } from "../app/api/v1beta/models/route.js";
+import { POST as handleV1BetaPathPost } from "../app/api/v1beta/models/[...path]/route.js";
 import { initTranslators } from "open-sse/translator/index.js";
-
-// ─── Models route (inline — same logic as Next.js route) ───
-import {
-  PROVIDER_MODELS,
-  PROVIDER_ID_TO_ALIAS,
-  getModelKind,
-} from "../shared/constants/models.js";
-import {
-  AI_PROVIDERS,
-  getProviderAlias,
-  isOpenAICompatibleProvider,
-  isAnthropicCompatibleProvider,
-} from "../shared/constants/providers.js";
-import { getProviderConnections, getCombos, getCustomModels, getModelAliases } from "../lib/localDb.js";
-import { getDisabledModels } from "../lib/disabledModelsDb.js";
-import { resolveKiroModels } from "open-sse/services/kiroModels.js";
-import { resolveQoderModels } from "open-sse/services/qoderModels.js";
-import { capabilitiesFromServiceKind } from "open-sse/providers/capabilities.js";
+import { getActiveRequests, statsEmitter } from "../lib/usageDb.js";
 
 // ─── Config ───
 const BACKEND_PORT = parseInt(process.env.BACKEND_PORT || "3030", 10);
 const BACKEND_HOST = process.env.BACKEND_HOST || "127.0.0.1";
 const BASE_URL = `http://${BACKEND_HOST}:${BACKEND_PORT}`;
+const NEXT_BASE_URL = `http://127.0.0.1:${process.env.PORT || "20128"}`;
 
 // ─── Translator init (once) ───
 let translatorsInitialized = false;
@@ -59,20 +55,13 @@ async function ensureTranslators() {
 // ─── Express app ───
 const app = express();
 
-// Disable Express body parsing for proxy routes — we pass raw stream to Web API Request
-// so handlers can read body themselves (critical for SSE + FormData)
-app.use("/v1", (req, res, next) => {
-  // Only parse for routes that need it (models, voices) — skip for streaming handlers
-  const needsParsing = req.path.match(/^\/models|^\/audio\/voices/);
-  if (needsParsing) {
-    express.json({ limit: "128mb" })(req, res, next);
-  } else {
-    // Don't consume the body — let the Web API Request read it
-    next();
+// Normalize duplicate /v1/v1 prefix (some OpenAI SDKs append /v1 to a baseURL ending in /v1)
+app.use((req, _res, next) => {
+  if (req.url === "/v1/v1" || req.url.startsWith("/v1/v1/") || req.url.startsWith("/v1/v1?")) {
+    req.url = req.url.slice(3);
   }
+  next();
 });
-
-app.use("/v1beta", (req, res, next) => next()); // No body parsing for v1beta
 
 // CORS — same as Next.js route handlers
 app.use((req, res, next) => {
@@ -93,18 +82,29 @@ const rateLimitWindowMs = parseInt(process.env.RATE_LIMIT_WINDOW_MS || "60000", 
 app.use(createRateLimitMiddleware(rateLimitMax, rateLimitWindowMs));
 
 // ─── Helper: wrap a Web-API handler into Express middleware ───
-function wrapHandler(handler, needsInit = false) {
+function wrapHandler(handler, needsInit = false, baseUrl = BASE_URL) {
   return async (req, res) => {
+    const controller = new AbortController();
+    const onAbort = () => controller.abort();
+    const onClose = () => { if (!res.writableFinished) onAbort(); };
+    req.once("aborted", onAbort);
+    res.once("close", onClose);
+    if (req.aborted || res.destroyed) onAbort();
     try {
       if (needsInit) await ensureTranslators();
-      const webReq = expressToWebRequest(req, BASE_URL);
-      const webRes = await handler(webReq);
+      const webReq = expressToWebRequest(req, baseUrl, controller.signal);
+      const webRes = await handler(webReq, req);
       await webResponseToExpress(webRes, res);
     } catch (err) {
-      console.error(`[backend] ${req.method} ${req.path} error:`, err);
-      if (!res.headersSent) {
-        res.status(500).json({ error: "Internal server error", message: err.message });
+      if (!controller.signal.aborted && err?.code !== "ERR_STREAM_PREMATURE_CLOSE") {
+        console.error(`[backend] ${req.method} ${req.path} error:`, err);
+        if (!res.headersSent && !res.destroyed) {
+          res.status(500).json({ error: "Internal server error" });
+        }
       }
+    } finally {
+      req.off("aborted", onAbort);
+      res.off("close", onClose);
     }
   };
 }
@@ -122,50 +122,38 @@ app.post("/v1/audio/transcriptions", wrapHandler(handleStt));
 // Audio — TTS
 app.post("/v1/audio/speech", wrapHandler(handleTts));
 
-// Audio — Voices list
-app.get("/v1/audio/voices", wrapHandler(async (request) => {
-  // Inline — same as Next.js route
-  const allProviders = Object.values(AI_PROVIDERS);
-  const voices = [];
-  for (const p of allProviders) {
-    if (p.tts?.voices) {
-      for (const v of p.tts.voices) {
-        voices.push({ ...v, provider: p.id });
-      }
-    }
-  }
-  return new Response(JSON.stringify({ voices }), {
-    headers: { "Content-Type": "application/json" },
-  });
-}));
+// Audio — Voices list (uses Next.js origin for internal media-provider voice APIs)
+app.get("/v1/audio/voices", wrapHandler((webReq) => handleAudioVoices(webReq), false, NEXT_BASE_URL));
 
-// Embeddings
+// Embeddings & SystemOne
 app.post("/v1/embeddings", wrapHandler(handleEmbeddings));
+app.post("/v1/systemone", wrapHandler(handleSystemone));
 
-// Search
+// Search & Web fetch
 app.post("/v1/search", wrapHandler(handleSearch));
-
-// Web fetch
 app.post("/v1/web/fetch", wrapHandler(handleFetch));
 
-// Images — generation
+// Images — generation & edit
 app.post("/v1/images/generations", wrapHandler(handleImageGeneration));
-
-// Images — edit
 app.post("/v1/images/edits", wrapHandler(handleImageEdit));
 
-// Video — generation
+// Video — synchronous generation (legacy / Vertex / OpenRouter)
 app.post("/v1/video/generations", wrapHandler(handleVideoGeneration));
+
+// Videos — async generation / edit / extension / poll (xAI Grok Imagine & compatible)
+app.post("/v1/videos/generations", wrapHandler((webReq) => handleVideoCreate(webReq, "generations")));
+app.post("/v1/videos/edits", wrapHandler((webReq) => handleVideoCreate(webReq, "edits")));
+app.post("/v1/videos/extensions", wrapHandler((webReq) => handleVideoCreate(webReq, "extensions")));
+app.get("/v1/videos/:id", wrapHandler((webReq, req) => handleVideoGet(webReq, req.params.id)));
 
 // Tasks — async polling (alibaba-media video generation)
 app.get("/v1/tasks/:taskId", wrapHandler(async (request) => {
   try {
     const url = new URL(request.url);
-    const taskId = url.pathname.split('/').pop();
-    if (!taskId) return new Response(JSON.stringify({ error: 'Missing taskId' }), { status: 400 });
+    const taskId = url.pathname.split("/").pop();
+    if (!taskId) return new Response(JSON.stringify({ error: "Missing taskId" }), { status: 400 });
 
-    // Import pollAsyncTask (lazy import to avoid circular deps)
-    const { pollAsyncTask } = await import('open-sse/handlers/imageProviders/alibabaMedia.js');
+    const { pollAsyncTask } = await import("open-sse/handlers/imageProviders/alibabaMedia.js");
     const result = await pollAsyncTask(taskId);
 
     if (result.error) {
@@ -174,202 +162,116 @@ app.get("/v1/tasks/:taskId", wrapHandler(async (request) => {
 
     return new Response(JSON.stringify(result), { status: 200 });
   } catch (err) {
-    console.error('[tasks] polling error:', err);
+    console.error("[tasks] polling error:", err);
     return new Response(JSON.stringify({ error: err.message }), { status: 500 });
   }
 }));
 
-// Models — list (OpenAI compatible)
-app.get("/v1/models", wrapHandler(async (request) => {
-  // Inline — same logic as Next.js models route
-  try {
-    const url = new URL(request.url);
-    const apiKey = request.headers.get("Authorization")?.replace("Bearer ", "") || "";
-    const isApiKey = apiKey && !apiKey.startsWith("oauth_");
-    const connections = await getProviderConnections();
-    const combos = await getCombos();
-    const customModels = await getCustomModels();
-    const aliases = await getModelAliases();
-    const disabledModels = await getDisabledModels();
-    const providerIdAlias = getProviderAlias(apiKey, connections);
-
-    const models = [];
-    const seen = new Set();
-
-    // Provider models
-    for (const [providerId, providerModels] of Object.entries(PROVIDER_MODELS)) {
-      const conn = connections.find((c) => c.provider === providerId);
-      if (!conn) continue;
-      const alias = PROVIDER_ID_TO_ALIAS[providerId] || providerId;
-
-      for (const model of providerModels) {
-        const id = model.id || model;
-        if (disabledModels[id]) continue;
-        if (seen.has(id)) continue;
-        seen.add(id);
-
-        models.push({
-          id,
-          object: "model",
-          created: Math.floor(Date.now() / 1000),
-          owned_by: alias,
-          kind: getModelKind(id),
-          capabilities: model.capabilities || capabilitiesFromServiceKind(getModelKind(id)),
-        });
-      }
-    }
-
-    // Custom models
-    for (const cm of customModels) {
-      if (disabledModels[cm.id]) continue;
-      if (seen.has(cm.id)) continue;
-      seen.add(cm.id);
-      models.push({
-        id: cm.id,
-        object: "model",
-        created: Math.floor(Date.now() / 1000),
-        owned_by: cm.provider || "custom",
-        kind: getModelKind(cm.id) || "llm",
-      });
-    }
-
-    // Combo models
-    for (const combo of combos) {
-      if (disabledModels[combo.id]) continue;
-      if (seen.has(combo.id)) continue;
-      seen.add(combo.id);
-      models.push({
-        id: combo.id,
-        object: "model",
-        created: Math.floor(Date.now() / 1000),
-        owned_by: "combo",
-        kind: "llm",
-      });
-    }
-
-    // Aliases
-    for (const [alias, target] of Object.entries(aliases)) {
-      if (disabledModels[alias]) continue;
-      if (seen.has(alias)) continue;
-      seen.add(alias);
-      models.push({
-        id: alias,
-        object: "model",
-        created: Math.floor(Date.now() / 1000),
-        owned_by: "alias",
-        kind: getModelKind(target) || "llm",
-        alias_of: target,
-      });
-    }
-
-    return new Response(JSON.stringify({ object: "list", data: models }), {
-      headers: { "Content-Type": "application/json" },
-    });
-  } catch (err) {
-    console.error("[backend] /v1/models error:", err);
-    return new Response(JSON.stringify({ error: "Failed to list models" }), {
-      status: 500,
-      headers: { "Content-Type": "application/json" },
-    });
-  }
-}));
-
-// Models — info
-app.get("/v1/models/info", wrapHandler(async (request) => {
-  try {
-    const connections = await getProviderConnections();
-    const combos = await getCombos();
-    const customModels = await getCustomModels();
-    const aliases = await getModelAliases();
-    const disabledModels = await getDisabledModels();
-
-    const data = {};
-    for (const conn of connections) {
-      const providerId = conn.provider;
-      const alias = PROVIDER_ID_TO_ALIAS[providerId] || providerId;
-      const pModels = PROVIDER_MODELS[providerId] || [];
-      const available = pModels
-        .filter((m) => !disabledModels[m.id || m])
-        .map((m) => ({ id: m.id || m, kind: getModelKind(m.id || m) }));
-      data[alias] = { provider: providerId, models: available };
-    }
-    if (customModels.length) data.custom = { provider: "custom", models: customModels };
-    if (combos.length) data.combo = { provider: "combo", models: combos.map((c) => ({ id: c.id, kind: "llm" })) };
-    if (Object.keys(aliases).length) data.alias = { provider: "alias", models: Object.entries(aliases).map(([a, t]) => ({ id: a, kind: getModelKind(t) || "llm" })) };
-
-    return new Response(JSON.stringify(data), {
-      headers: { "Content-Type": "application/json" },
-    });
-  } catch (err) {
-    return new Response(JSON.stringify({ error: "Failed to get model info" }), {
-      status: 500,
-      headers: { "Content-Type": "application/json" },
-    });
-  }
+// Models — list, info, and single-model detail (delegates to canonical Next.js handlers)
+app.get("/v1/models", wrapHandler((webReq) => handleModels(webReq)));
+app.get("/v1/models/info", wrapHandler((webReq) => handleModelsInfo(webReq)));
+app.get(/^\/v1\/models\/(.+)$/, wrapHandler((webReq, req) => {
+  const raw = req.params?.[0] || req.path.replace(/^\/v1\/models\//, "");
+  const segments = raw.split("/").filter(Boolean).map(decodeURIComponent);
+  return handleModelDetail(webReq, { params: Promise.resolve({ model: segments }) });
 }));
 
 // Messages (Claude format) — uses handleChat with auto-convert
 app.post("/v1/messages", wrapHandler(handleChat, true));
 
 // Messages — count tokens
-app.post("/v1/messages/count_tokens", wrapHandler(async (request) => {
-  try {
-    const body = await request.json();
-    const inputTokens = (body.messages || []).reduce((sum, m) => sum + (m.content?.length || 0), 0);
-    return new Response(JSON.stringify({ input_tokens: inputTokens }), {
-      headers: { "Content-Type": "application/json" },
-    });
-  } catch {
-    return new Response(JSON.stringify({ error: "Invalid request" }), {
-      status: 400,
-      headers: { "Content-Type": "application/json" },
-    });
-  }
-}));
+app.post("/v1/messages/count_tokens", wrapHandler((webReq) => handleCountTokens(webReq)));
 
 // Responses API (OpenAI Responses format)
 app.all("/v1/responses", wrapHandler(handleChat, true));
 
 // Responses — compact
-app.all("/v1/responses/compact", wrapHandler(handleChat, true));
+app.post("/v1/responses/compact", wrapHandler((webReq) => handleResponsesCompact(webReq), true));
 
 // Ollama-compatible /api/chat
-app.post("/v1/api/chat", wrapHandler(async (request) => {
-  await ensureTranslators();
-  return handleChat(request);
-}, false));
+app.post("/v1/api/chat", wrapHandler(handleChat, true));
 
 // v1 root — health check
 app.all("/v1", (req, res) => {
-  res.json({ status: "ok", service: "toprouter-backend", version: process.env.APP_VERSION || "unknown" });
+  res.json({ status: "ok", service: "toprouter-backend", version: process.env.APP_VERSION || "0.5.123" });
 });
 
 // ═══════════════════════════════════════
 //  V1BETA ROUTES — Gemini compatibility
 // ═══════════════════════════════════════
 
-app.get("/v1beta/models", wrapHandler(async (request) => {
-  // Simplified Gemini models list
-  try {
-    const connections = await getProviderConnections();
-    const models = [];
-    for (const [providerId, pModels] of Object.entries(PROVIDER_MODELS)) {
-      const conn = connections.find((c) => c.provider === providerId);
-      if (!conn) continue;
-      for (const m of pModels) {
-        models.push({ name: `models/${m.id || m}`, displayName: m.id || m });
+app.get("/v1beta/models", wrapHandler((webReq) => handleV1BetaModels(webReq)));
+
+app.post(/^\/v1beta\/models\/(.+)$/, wrapHandler((webReq, req) => {
+  const raw = req.params?.[0] || req.path.replace(/^\/v1beta\/models\//, "");
+  const segments = raw.split("/").filter(Boolean).map(decodeURIComponent);
+  return handleV1BetaPathPost(webReq, { params: Promise.resolve({ path: segments }) });
+}, true));
+
+// ─── Local-only live usage feed ───
+// Proxy requests are handled by this Express process, not the Next.js UI process.
+// The in-memory activity emitter must therefore be consumed here and forwarded
+// through the authenticated Next.js /api/usage/stream route.
+const activityClients = new Set();
+let activityBroadcast = null;
+let queuedActivityKind = null;
+
+function broadcastActivity(kind = "activity") {
+  if (activityClients.size === 0) return;
+  if (kind === "update" || queuedActivityKind !== "update") queuedActivityKind = kind;
+  if (activityBroadcast) return;
+
+  activityBroadcast = (async () => {
+    while (queuedActivityKind) {
+      const currentKind = queuedActivityKind;
+      queuedActivityKind = null;
+      try {
+        const state = await getActiveRequests();
+        const frame = `event: activity\ndata: ${JSON.stringify(state)}\n\n`;
+        for (const res of activityClients) {
+          if (res.destroyed || res.writableEnded) {
+            activityClients.delete(res);
+            continue;
+          }
+          res.write(frame);
+          if (currentKind === "update") res.write("event: usage-updated\ndata: {}\n\n");
+        }
+      } catch (error) {
+        console.error("[backend] Usage activity feed error:", error.message);
       }
     }
-    return new Response(JSON.stringify({ models }), {
-      headers: { "Content-Type": "application/json" },
-    });
-  } catch {
-    return new Response(JSON.stringify({ error: "Failed" }), { status: 500, headers: { "Content-Type": "application/json" } });
-  }
-}));
+  })().finally(() => { activityBroadcast = null; });
+}
+statsEmitter.on("pending", () => broadcastActivity("activity"));
+statsEmitter.on("update", () => broadcastActivity("update"));
 
-// v1beta models path — Gemini SSE generateContent (catch-all subpath)
-app.all(/\/v1beta\/models\/(.*)/, wrapHandler(handleChat, true));
+app.get("/internal/usage/stream", (req, res) => {
+  // Never expose internal live state to remote clients, even if backend is
+  // accidentally bound to 0.0.0.0. The public feed is guarded by Next auth.
+  const peer = req.socket.remoteAddress;
+  if (!["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(peer)) {
+    return res.sendStatus(403);
+  }
+  res.status(200);
+  res.set({
+    "Content-Type": "text/event-stream; charset=utf-8",
+    "Cache-Control": "no-cache, no-transform",
+    "X-Accel-Buffering": "no",
+    Connection: "keep-alive",
+  });
+  res.flushHeaders();
+  res.write("retry: 1000\n\n");
+  activityClients.add(res);
+  broadcastActivity("activity"); // immediate snapshot, including in-flight calls
+  const keepalive = setInterval(() => {
+    if (!res.destroyed && !res.writableEnded) res.write(": ping\n\n");
+  }, 15000);
+  keepalive.unref?.();
+  res.once("close", () => {
+    clearInterval(keepalive);
+    activityClients.delete(res);
+  });
+});
 
 // ═══════════════════════════════════════
 //  HEALTH + STARTUP
@@ -384,6 +286,10 @@ const server = app.listen(BACKEND_PORT, BACKEND_HOST, () => {
   console.log(`[backend] SSE proxy server listening on ${BACKEND_HOST}:${BACKEND_PORT}`);
   console.log(`[backend] Handling /v1/* and /v1beta/* routes`);
 });
+// Allow long-running streaming/reasoning/media requests without premature Node HTTP timeouts.
+server.requestTimeout = 0;
+server.headersTimeout = 0;
+server.keepAliveTimeout = 65_000;
 
 // Graceful shutdown
 process.on("SIGTERM", () => {

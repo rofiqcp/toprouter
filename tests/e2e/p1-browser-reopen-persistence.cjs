@@ -34,7 +34,7 @@ try{
   'const models=["m000","m001","m002"];for(const m of models)await saveCatalog({provider:"fixture-ui",model:m});',
   'await saveCatalogTest("fixture-ui/m000",{ok:true,latencyMs:88,status:200});',
   'await saveCatalogTest("fixture-ui/m001",{ok:false,latencyMs:231,status:503,error:"fixture HTTP 503"});',
-  'await (await modelDb()).run("UPDATE modelcatalog SET enabled=0 WHERE id=?",["fixture-ui/m002"]);',
+  'await (await modelDb()).query("UPDATE modelcatalog SET enabled=0 WHERE id=$1",["fixture-ui/m002"]);',
   'const a=await createJob("import-all",{maxModels:1});await acquireJob("seed-import");',
   'await saveJobItem(a.job.id,{id:"fixture-account",provider:"fixture-ui",connectionid:"fixture-account"});',
   'await saveImportResult(a.job.id+":fixture-account",a.job.id,3,"live");',

@@ -3,6 +3,7 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import PropTypes from "prop-types";
 import { Card, Button, Input, Modal, CardSkeleton, Toggle, ConfirmModal } from "@/shared/components";
+import { fetchDashboardSettings } from "@/shared/utils/fetchDashboardSettings";
 import { useCopyToClipboard } from "@/shared/hooks/useCopyToClipboard";
 import {
   TUNNEL_BENEFITS,
@@ -17,8 +18,10 @@ import EndpointRow from "./components/EndpointRow";
 import StatusAlert from "./components/StatusAlert";
 import Tooltip from "./components/Tooltip";
 import SecurityWarning from "./components/SecurityWarning";
+import KeyPolicyModal from "./components/KeyPolicyModal";
 export default function APIPageClient({ machineId }) {
   const [keys, setKeys] = useState([]);
+  const [policyKey,setPolicyKey]=useState(null);
   const [loading, setLoading] = useState(true);
   const [showAddModal, setShowAddModal] = useState(false);
   const [newKeyName, setNewKeyName] = useState("");
@@ -195,17 +198,14 @@ export default function APIPageClient({ machineId }) {
   async function loadSettings() {
     setTunnelChecking(true);
     try {
-      const [settingsRes, statusRes] = await Promise.all([
-        fetch("/api/settings"),
-        fetch("/api/tunnel/status", { cache: "no-store" })
-      ]);
-      if (settingsRes.ok) {
-        const data = await settingsRes.json();
+      // Settings can render independently of potentially slow tunnel checks.
+      void fetchDashboardSettings().then(data => {
         setRequireApiKey(data.requireApiKey || false);
         setRequireLogin(data.requireLogin !== false);
         setHasPassword(data.hasPassword || false);
         setTunnelDashboardAccess(data.tunnelDashboardAccess || false);
-      }
+      }).catch(error => console.log("Error loading settings:", error));
+      const statusRes = await fetch("/api/tunnel/status", { cache: "no-store" });
       if (statusRes.ok) {
         const data = await statusRes.json();
         const tEnabled = data.tunnel?.settingsEnabled ?? data.tunnel?.enabled ?? false;
@@ -1069,6 +1069,7 @@ export default function APIPageClient({ machineId }) {
                   )}
                 </div>
                 <div className="flex shrink-0 items-center justify-end gap-3 sm:gap-2">
+                  <button type="button" className="rounded px-2 py-1 text-xs text-primary hover:bg-black/5 dark:hover:bg-white/5" onClick={()=>setPolicyKey(key)}>Policy</button>
                   <button type="button" onClick={() => handleRotateKey(key)}
                     className="rounded px-2 py-1 text-xs text-primary hover:bg-black/5 dark:hover:bg-white/5"
                     title="Rotate this key; old credential will be revoked">Rotate</button>
@@ -1103,6 +1104,8 @@ export default function APIPageClient({ machineId }) {
           </div>
         )}
       </Card>
+
+      {policyKey && <KeyPolicyModal key={policyKey.id} apiKey={policyKey} onClose={()=>setPolicyKey(null)} onSaved={updated=>{setKeys(old=>old.map(k=>k.id===updated.id?updated:k));setPolicyKey(null);}}/>}
 
       {/* Add Key Modal */}
       <Modal

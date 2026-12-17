@@ -1,15 +1,5 @@
 // Latest schema version — bumped when a migration is added in ./migrations/
-export const SCHEMA_VERSION = 3;
-
-export const PRAGMA_SQL = `
-PRAGMA journal_mode = WAL;
-PRAGMA synchronous = NORMAL;
-PRAGMA temp_store = MEMORY;
-PRAGMA mmap_size = 30000000;
-PRAGMA cache_size = -64000;
-PRAGMA foreign_keys = ON;
-PRAGMA busy_timeout = 5000;
-`;
+export const SCHEMA_VERSION = 8;
 
 // Declarative current schema. Used by syncSchemaFromTables() to
 // auto-add missing tables/columns/indexes after versioned migrations.
@@ -77,6 +67,9 @@ export const TABLES = {
       key: "TEXT UNIQUE NOT NULL",
       keyHash: "TEXT",
       keyLast4: "TEXT",
+      policy: "TEXT",
+      accessRestricted: "INTEGER DEFAULT 0",
+      accessAllow: "TEXT",
       name: "TEXT",
       machineId: "TEXT",
       isActive: "INTEGER DEFAULT 1",
@@ -84,6 +77,26 @@ export const TABLES = {
     },
     indexes: ["CREATE INDEX IF NOT EXISTS idx_ak_key ON apiKeys(key)",
       "CREATE UNIQUE INDEX IF NOT EXISTS idx_ak_keyhash ON apiKeys(keyHash)"],
+  },
+  gatewayadmissions: {
+    columns: {
+      id: "TEXT PRIMARY KEY",
+      subject: "TEXT NOT NULL",
+      daykey: "TEXT NOT NULL",
+      started: "BIGINT NOT NULL",
+      expires: "BIGINT NOT NULL",
+      state: "TEXT NOT NULL",
+      reserved: "BIGINT NOT NULL DEFAULT 0",
+      actual: "BIGINT NOT NULL DEFAULT 0",
+      charged: "BIGINT NOT NULL DEFAULT 0",
+      observed: "INTEGER NOT NULL DEFAULT 0",
+      unpriced: "INTEGER NOT NULL DEFAULT 0",
+    },
+    indexes: [
+      "CREATE INDEX IF NOT EXISTS idx_ga_subject_day ON gatewayadmissions(subject,daykey)",
+      "CREATE INDEX IF NOT EXISTS idx_ga_subject_started ON gatewayadmissions(subject,started)",
+      "CREATE INDEX IF NOT EXISTS idx_ga_subject_state ON gatewayadmissions(subject,state,expires)",
+    ],
   },
   oauthClients: {
     columns: {
@@ -102,6 +115,8 @@ export const TABLES = {
       name: "TEXT UNIQUE NOT NULL",
       kind: "TEXT",
       models: "TEXT NOT NULL",
+      context_limit: "INTEGER",
+      output_limit: "INTEGER",
       createdAt: "TEXT NOT NULL",
       updatedAt: "TEXT NOT NULL",
     },
@@ -118,7 +133,7 @@ export const TABLES = {
   },
 usageHistory: {
       columns: {
-        id: "INTEGER PRIMARY KEY AUTOINCREMENT",
+        id: "SERIAL PRIMARY KEY",
         timestamp: "TEXT NOT NULL",
         provider: "TEXT",
         model: "TEXT",

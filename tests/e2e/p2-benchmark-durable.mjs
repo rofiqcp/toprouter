@@ -6,8 +6,7 @@ import {saveCatalog,modelDb} from "../../src/lib/models/modelControl.js";
 import {createJob,getJob,jobAction} from "../../src/lib/models/modelJobs.js";
 import {benchmarkDb,leaderboard,readRunSamples} from "../../src/lib/models/benchmarkRepo.js";
 
-if(process.env.POSTGRES_ENABLED!=="false"||!process.env.DATA_DIR?.includes("p2-worker-fixture-"))
- throw Error("P2 fixture must run against isolated SQLite");
+if(!process.env.DATABASE_URL || !new URL(process.env.DATABASE_URL).pathname.endsWith("_test") || !/search_path=tr_test_/.test(new URL(process.env.DATABASE_URL).searchParams.get("options")||"")) throw Error("Isolated PostgreSQL test schema required");
 let active=0,maxParallel=0,calls=0;
 const server=http.createServer(async(req,res)=>{
  if(req.method!=="POST"||req.url!=="/api/benchmark/probe"){res.statusCode=404;res.end("{}");return}

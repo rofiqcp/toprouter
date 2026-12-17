@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { getCustomModels, addCustomModel, deleteCustomModel } from "@/models";
-import { CAPACITY_META } from "@/shared/constants/models";
+import { CAPACITY_META, isSttTransport } from "@/shared/constants/models";
+
+import { validateTokenLimits, reportedTokenLimits } from "open-sse/providers/tokenLimits.js";
 
 export const dynamic = "force-dynamic";
 
@@ -25,11 +27,28 @@ export async function GET() {
   }
 }
 
+// Accepted STT transport markers live in the shared whitelist
+// (src/shared/constants/models STT_TRANSPORT_META) — the dashboard transport
+// select and this validator must agree on one set.
+function sanitizeTransport(transport, type) {
+  if (type !== "stt" || !isSttTransport(transport)) return null;
+  return transport.trim();
+}
+
+function sanitizeUpstreamModelId(upstreamModelId) {
+  if (typeof upstreamModelId !== "string") return null;
+  const trimmed = upstreamModelId.trim();
+  if (!trimmed || trimmed.length > 256 || /[\r\n\0]/.test(trimmed)) return null;
+  return trimmed;
+}
+
 // POST /api/models/custom - Add custom model
 export async function POST(request) {
   try {
     const body = await request.json();
-    const { providerAlias, id, type, name, caps } = body;
+    const { providerAlias, id, type, name, caps, transport, upstreamModelId } = body;
+    let tokenLimits;
+    try { tokenLimits = validateTokenLimits(body.tokenLimits); } catch (error) { return NextResponse.json({ error: error.message }, { status: 400 }); }
     if (!providerAlias) {
       return NextResponse.json({ error: "providerAlias required" }, { status: 400 });
     }
@@ -37,6 +56,7 @@ export async function POST(request) {
     // Bulk import: { providerAlias, models: [{ id, name, type, caps }, ...] }
     if (Array.isArray(body.models)) {
       const models = body.models.slice(0, 1000);
+      try { for (const model of models) validateTokenLimits(model?.tokenLimits); } catch (error) { return NextResponse.json({ error: error.message }, { status: 400 }); }
       let added = 0;
       let skipped = 0;
       for (const model of models) {
@@ -46,12 +66,18 @@ export async function POST(request) {
           continue;
         }
         const cleanCaps = sanitizeCaps(model?.caps);
+        const cleanTransport = sanitizeTransport(model?.transport, model?.type || "llm");
+        const cleanUpstreamModelId = sanitizeUpstreamModelId(model?.upstreamModelId);
         const wasAdded = await addCustomModel({
           providerAlias,
           id: modelId,
           type: model?.type || "llm",
           name: model?.name || modelId,
+          tokenLimits: validateTokenLimits(model?.tokenLimits),
+          reportedTokenLimits: reportedTokenLimits(model?.reportedTokenLimits || model),
           ...(cleanCaps ? { caps: cleanCaps } : {}),
+          ...(cleanTransport ? { transport: cleanTransport } : {}),
+          ...(cleanUpstreamModelId ? { upstreamModelId: cleanUpstreamModelId } : {}),
         });
         if (wasAdded) added += 1;
         else skipped += 1;
@@ -63,7 +89,9 @@ export async function POST(request) {
       return NextResponse.json({ error: "id required" }, { status: 400 });
     }
     const cleanCaps = sanitizeCaps(caps);
-    const added = await addCustomModel({ providerAlias, id, type: type || "llm", name, ...(cleanCaps ? { caps: cleanCaps } : {}) });
+    const cleanTransport = sanitizeTransport(transport, type || "llm");
+    const cleanUpstreamModelId = sanitizeUpstreamModelId(upstreamModelId);
+    const added = await addCustomModel({ providerAlias, id, type: type || "llm", name, tokenLimits, reportedTokenLimits: reportedTokenLimits(body.reportedTokenLimits || body), ...(cleanCaps ? { caps: cleanCaps } : {}), ...(cleanTransport ? { transport: cleanTransport } : {}), ...(cleanUpstreamModelId ? { upstreamModelId: cleanUpstreamModelId } : {}) });
     return NextResponse.json({ success: true, added });
   } catch (error) {
     console.log("Error adding custom model:", error);

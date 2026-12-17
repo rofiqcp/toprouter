@@ -1,4 +1,6 @@
-import { getAdapter } from "../driver.js";
+import { firstRow, resultRows, withTransaction } from "../queryResults.js";
+import { stripNullBytes } from "../helpers/nullBytes.js";
+import { getDatabase } from "../driver.js";
 import { redactTracePayload } from "../../observability/trace.js";
 import { parseJson, stringifyJson } from "../helpers/jsonCol.js";
 
@@ -110,9 +112,9 @@ async function flushToDatabase() {
     while (writeBuffer.length > 0) {
       const config = await getObservabilityConfig();
       items = writeBuffer.splice(0, Math.min(100, Math.max(1, config.batchSize)));
-      const db = await getAdapter();
+      const db = await getDatabase();
 
-      await db.transaction(async (tx) => {
+      await withTransaction(db, async (tx) => {
         for (const item of items) {
           if (!item.id) item.id = generateDetailId(item.model);
           if (!item.timestamp) item.timestamp = new Date().toISOString();
@@ -142,16 +144,16 @@ async function flushToDatabase() {
             } : null,
           };
 
-          await tx.run(
-            `INSERT INTO requestDetails(id, timestamp, provider, model, connectionId, status, data) VALUES(?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET timestamp = excluded.timestamp, provider = excluded.provider, model = excluded.model, connectionId = excluded.connectionId, status = excluded.status, data = excluded.data WHERE (excluded.status <> 'pending' OR COALESCE(requestDetails.status, '') NOT IN ('success', 'error'))`,
+          await tx.query(
+            "INSERT INTO requestdetails(id, timestamp, provider, model, connectionId, status, data) VALUES($1, $2, $3, $4, $5, $6, $7) ON CONFLICT(id) DO UPDATE SET timestamp = excluded.timestamp, provider = excluded.provider, model = excluded.model, connectionId = excluded.connectionId, status = excluded.status, data = excluded.data WHERE (excluded.status <> 'pending' OR COALESCE(requestdetails.status, '') NOT IN ('success', 'error'))",
             [record.id, record.timestamp, record.provider, record.model, record.connectionId, record.status, stringifyJson(record)]
           );
         }
 
-        const cnt = await tx.get(`SELECT COUNT(*) as c FROM requestDetails`);
+        const cnt = await tx.query("SELECT COUNT(*) as c FROM requestdetails").then(firstRow);
         if (cnt && cnt.c > config.maxRecords) {
-          await tx.run(
-            `DELETE FROM requestDetails WHERE id IN (SELECT id FROM requestDetails ORDER BY timestamp ASC LIMIT ?)`,
+          await tx.query(
+            "DELETE FROM requestdetails WHERE id IN (SELECT id FROM requestdetails ORDER BY timestamp ASC LIMIT $1)",
             [cnt.c - config.maxRecords]
           );
         }
@@ -186,6 +188,11 @@ export async function saveRequestDetail(detail) {
   // Bound raw prompts/images *before* queuing. Waiting for database writes
   // must never hold full 100MB request bodies or OAuth credentials in memory.
   const sanitized = redactTracePayload(detail);
+  // PostgreSQL TEXT does not accept embedded NUL bytes. Normalize only
+  // indexed diagnostic fields; keep structured JSON payloads intact.
+  for (const field of ["id", "timestamp", "provider", "model", "connectionId", "status"]) {
+    if (typeof sanitized[field] === "string") sanitized[field] = stripNullBytes(sanitized[field]);
+  }
   for (const field of ["request", "providerRequest", "providerResponse", "response"]) {
     if (sanitized[field] !== undefined) sanitized[field] = truncateField(sanitized[field], config.maxJsonSize);
   }
@@ -222,31 +229,31 @@ export async function saveRequestDetail(detail) {
 }
 
 export async function getRequestDetails(filter = {}) {
-  const db = await getAdapter();
+  const db = await getDatabase();
   const conds = [];
   const params = [];
 
-  if (filter.provider) { conds.push("provider = ?"); params.push(filter.provider); }
-  if (filter.model) { conds.push("model = ?"); params.push(filter.model); }
-  if (filter.id) { conds.push("id = ?"); params.push(filter.id); }
-  if (filter.connectionId) { conds.push("connectionId = ?"); params.push(filter.connectionId); }
-  if (filter.status) { conds.push("status = ?"); params.push(filter.status); }
-  if (filter.startDate) { conds.push("timestamp >= ?"); params.push(new Date(filter.startDate).toISOString()); }
-  if (filter.endDate) { conds.push("timestamp <= ?"); params.push(new Date(filter.endDate).toISOString()); }
+  if (filter.provider) { conds.push("provider = $" + (params.length + 1)); params.push(filter.provider); }
+  if (filter.model) { conds.push("model = $" + (params.length + 1)); params.push(filter.model); }
+  if (filter.id) { conds.push("id = $" + (params.length + 1)); params.push(filter.id); }
+  if (filter.connectionId) { conds.push("connectionId = $" + (params.length + 1)); params.push(filter.connectionId); }
+  if (filter.status) { conds.push("status = $" + (params.length + 1)); params.push(filter.status); }
+  if (filter.startDate) { conds.push("timestamp >= $" + (params.length + 1)); params.push(new Date(filter.startDate).toISOString()); }
+  if (filter.endDate) { conds.push("timestamp <= $" + (params.length + 1)); params.push(new Date(filter.endDate).toISOString()); }
 
   const where = conds.length ? `WHERE ${conds.join(" AND ")}` : "";
-  const cntRow = await db.get(`SELECT COUNT(*) as c FROM requestDetails ${where}`, params);
-  const totalItems = cntRow ? cntRow.c : 0;
+  const cntRow = await db.query(`SELECT COUNT(*) as c FROM requestDetails ${where}`, params).then(firstRow);
+  const totalItems = Number(cntRow?.c ?? 0);
 
   const page = filter.page || 1;
   const pageSize = filter.pageSize || 50;
   const totalPages = Math.ceil(totalItems / pageSize);
   const offset = (page - 1) * pageSize;
 
-  const rows = await db.all(
-    `SELECT data FROM requestDetails ${where} ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?`,
+  const rows = await db.query(
+    `SELECT data FROM requestDetails ${where} ORDER BY timestamp DESC, id DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
     [...params, pageSize, offset]
-  );
+  ).then(resultRows);
   const details = rows.map((r) => parseJson(r.data, {}));
 
   return {
@@ -256,24 +263,24 @@ export async function getRequestDetails(filter = {}) {
 }
 
 export async function getRequestDetailById(id) {
-  const db = await getAdapter();
-  const row = await db.get(`SELECT data FROM requestDetails WHERE id = ?`, [id]);
+  const db = await getDatabase();
+  const row = await db.query("SELECT data FROM requestdetails WHERE id = $1", [id]).then(firstRow);
   return row ? parseJson(row.data, null) : null;
 }
 
 /**
  * Resolve a single original client request to its provider attempts.
- * Portable parameterized LIKE prefilters TEXT JSON for SQLite/PostgreSQL;
+ * Parameterized PostgreSQL LIKE prefilters TEXT JSON;
  * the second exact match excludes accidental matches elsewhere in payloads.
  * Only minimal metadata is returned, never prompt/tool/output bodies.
  */
 export async function getRequestGroupAttempts(parentTraceId) {
   if (!/^group_[a-f0-9-]{36}$/i.test(parentTraceId || "")) return { attempts: [], truncated: false };
-  const db = await getAdapter();
-  const rows = await db.all(
-    "SELECT data FROM requestDetails WHERE data LIKE ? ORDER BY timestamp DESC LIMIT 201",
+  const db = await getDatabase();
+  const rows = await db.query(
+    "SELECT data FROM requestdetails WHERE data LIKE $1 ORDER BY timestamp DESC LIMIT 201",
     ["%" + parentTraceId + "%"]
-  );
+  ).then(resultRows);
   const attempts = rows.map(row => parseJson(row.data, null)).filter(row =>
     (row?.routeGroup?.parentTraceId || row?.trace?.metadata?.routeGroup?.parentTraceId) === parentTraceId
   ).map(row => {
@@ -294,10 +301,10 @@ export async function getRequestGroupAttempts(parentTraceId) {
 
 // DISTINCT provider list from requestDetails (provider column)
 export async function getDistinctProviders() {
-  const db = await getAdapter();
-  const rows = await db.all(
-    `SELECT DISTINCT provider FROM requestDetails WHERE provider IS NOT NULL AND provider != '' ORDER BY provider ASC`
-  );
+  const db = await getDatabase();
+  const rows = await db.query(
+    "SELECT DISTINCT provider FROM requestdetails WHERE provider IS NOT NULL AND provider != '' ORDER BY provider ASC"
+  ).then(resultRows);
   return rows.map((r) => r.provider).filter(Boolean);
 }
 

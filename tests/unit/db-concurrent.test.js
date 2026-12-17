@@ -1,26 +1,13 @@
 // Concurrency stress test — simulate many parallel saveRequestUsage / saveRequestDetail
 // to verify atomic counter, no data loss, no race conditions.
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
-import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
+import { describe, it, expect, beforeEach } from "vitest";
+import { isolatedPg } from "../helpers/isolatedPg.js";
 
-const originalDataDir = process.env.DATA_DIR;
-let tempDir;
+isolatedPg();
 let db;
-
-beforeAll(async () => {
-  tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "toprouter-concurrent-"));
-  process.env.DATA_DIR = tempDir;
-  vi.resetModules();
+beforeEach(async () => {
   db = await import("@/lib/db/index.js");
   await db.initDb();
-});
-
-afterAll(() => {
-  if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true });
-  if (originalDataDir === undefined) delete process.env.DATA_DIR;
-  else process.env.DATA_DIR = originalDataDir;
 });
 
 describe("DB Concurrency — atomic safety", () => {

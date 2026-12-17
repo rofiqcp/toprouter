@@ -12,7 +12,7 @@ import {
   isSudoPasswordRequired,
   initDbHooks,
 } from "@/mitm/manager";
-import { getSettings, updateSettings } from "@/lib/localDb";
+import { getSettings, updateSettings, getApiKeys } from "@/lib/localDb";
 
 initDbHooks(getSettings, updateSettings);
 
@@ -36,6 +36,9 @@ function normalizeMitmRouterBaseUrlInput(input) {
 }
 
 const isWin = process.platform === "win32";
+const requiresPrivilegedPort = !isWin && Number(process.env.MITM_PORT || 443) < 1024;
+const configuredTlsPort = Number(process.env.MITM_PORT || 443);
+const configuredProxyPort = Number(process.env.MITM_PROXY_PORT || 0);
 
 function getPassword(provided) {
   return provided || getCachedPassword() || null;
@@ -78,7 +81,9 @@ export async function GET() {
       dnsStatus: status.dnsStatus || {},
       hasCachedPassword,
       isWin,
-      needsSudoPassword: !isWin && !hasCachedPassword && isSudoPasswordRequired(),
+      needsSudoPassword: requiresPrivilegedPort && !hasCachedPassword && isSudoPasswordRequired(),
+      tlsPort: configuredTlsPort,
+      proxyPort: configuredProxyPort || null,
       isAdmin: checkIsAdmin(),
       mitmRouterBaseUrl:
         (settings.mitmRouterBaseUrl && String(settings.mitmRouterBaseUrl).trim()) ||
@@ -96,14 +101,14 @@ export async function POST(request) {
     const { apiKey, sudoPassword, mitmRouterBaseUrl, forceKillPort443 } = await request.json();
     const pwd = getPassword(sudoPassword) || await loadEncryptedPassword() || "";
 
-    if (!apiKey || requiresSudoPassword(pwd)) {
+    if ((!apiKey && !(await getApiKeys()).some((key) => key.isActive !== false)) || (requiresPrivilegedPort && requiresSudoPassword(pwd))) {
       return NextResponse.json(
         { error: !apiKey ? "Missing apiKey" : "Missing sudoPassword" },
         { status: 400 }
       );
     }
 
-    if (!checkPrivilege(pwd)) {
+    if (requiresPrivilegedPort && !checkPrivilege(pwd)) {
       return NextResponse.json(
         { error: isWin ? "Administrator required — restart TopRouter as Administrator" : "Root or sudo password required to start MITM" },
         { status: 403 }
@@ -122,7 +127,13 @@ export async function POST(request) {
       }
     }
 
-    const result = await startServer(apiKey, pwd, !!forceKillPort443);
+    // The dashboard uses sk_toprouter as a UI default; in database-key mode
+    // select an existing active key instead of dispatching an invalid default.
+    const keys = await getApiKeys();
+    const selectedKey = (!apiKey || apiKey === "sk_toprouter")
+      ? (keys.find((k) => k.isActive !== false)?.key || apiKey)
+      : apiKey;
+    const result = await startServer(selectedKey, pwd, !!forceKillPort443);
     if (!isWin) setCachedPassword(pwd);
 
     return NextResponse.json({ success: true, running: result.running, pid: result.pid });

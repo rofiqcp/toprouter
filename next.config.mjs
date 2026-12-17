@@ -20,7 +20,7 @@ const nextConfig = {
   // letter). That throw happens at module scope, so every consumer of `open` dies on
   // import — including xAI/Grok token refresh, which loads the OAuth service that imports
   // it. Keeping it external preserves the real `import.meta.url` at runtime.
-  serverExternalPackages: ["better-sqlite3", "sql.js", "node:sqlite", "bun:sqlite", "open"],
+  serverExternalPackages: ["better-sqlite3", "node:sqlite", "open"],
   turbopack: {
     root: tracingRoot
   },
@@ -35,6 +35,8 @@ const nextConfig = {
   experimental: {
     // #1529/#1572: LLM clients can send long context or base64 image payloads through /v1 rewrites.
     proxyClientMaxBodySize,
+    // Prevent Next.js rewrite proxy from aborting long reasoning/combo/media requests at 30s.
+    proxyTimeout: 600_000,
     // Cache fetch responses across HMR refreshes for faster dev reloads.
     serverComponentsHmrCache: true,
     optimizePackageImports: ["@xyflow/react", "@dnd-kit/core", "@dnd-kit/sortable", "material-symbols", "marked"],
@@ -55,6 +57,11 @@ const nextConfig = {
       ignored: /[\\/](node_modules|\.git|logs|\.next|\.next-cli-build|gitbook|cli|open-sse\.old|tests|docs)[\\/]/,
     };
     return config;
+  },
+  async redirects() {
+    return ["codebuddy-cn", "codebuddy-intl"].map(id => ({
+      source: "/dashboard/providers/" + id, destination: "/dashboard/providers/codebuddy", permanent: false,
+    }));
   },
   async rewrites() {
     // When BACKEND_PORT is set, proxy /v1/* and /v1beta/* to the standalone Express backend.

@@ -1,12 +1,15 @@
+import { orderModelsByChoice, parseSystemOneRouteAnswer, getStickyComboModel, setStickyComboModel, clearStickyComboSession } from "./systemoneRouter.js";
 /**
  * Shared combo (model combo) handling with fallback support
  */
 
 import { checkFallbackError, formatRetryAfter } from "./accountFallback.js";
+import { parseModel } from "./model.js";
 import { isBudgetExhausted, budgetResponse, rankComboModels, smartMode } from "../../src/sse/services/intelligentRouting.js";
 import { unavailableResponse } from "../utils/error.js";
 import { getCapabilitiesForModel } from "../providers/capabilities.js";
 import { extractTextContent } from "../translator/formats/gemini.js";
+import { peekStreamForContent, reconstructStream, isNoRetryFinish } from "./emptyFailover.js";
 import {readHealth,recordHealth,claimProbe,cooldownPolicy as normalPolicy} from "../../src/lib/models/modelControl.js";
 import {randomUUID} from "node:crypto";
 import {recommendBenchmarked,benchmarkCanaryMode,mayUseBenchmarkCanary,recordBenchmarkCanarySignal} from "../../src/lib/models/benchmarkRouting.js";
@@ -36,6 +39,58 @@ async function noteModel(model,result,policy){
 
 // Do not call a successful upstream HTTP header a completed SSE response.
 // Forward each byte unchanged, recording success only once the stream ends.
+// Peek a 2xx combo response for real content. Returns null for non-SSE responses (leave
+// them untouched). For SSE, returns { outcome: "content"|"empty", finishReason, response }
+// where `response` is a faithful replay of the original stream (head buffer + live reader).
+async function peekComboResponse(result, log) {
+  const ct = (result.headers.get("content-type") || "").toLowerCase();
+  if (!result.body || !ct.includes("text/event-stream")) return null;
+  const peeked = await peekStreamForContent(result.body);
+  const response = new Response(reconstructStream(peeked.head, peeked.reader, peeked.pendingRead), {
+    status: result.status,
+    statusText: result.statusText,
+    headers: result.headers,
+  });
+  return { outcome: peeked.outcome, finishReason: peeked.finishReason, timedOut: peeked.timedOut, response };
+}
+
+
+export function isZeroContentResponse(data) {
+  if (!data || typeof data !== "object") return false;
+
+  // OpenAI chat format
+  if (Array.isArray(data.choices)) {
+    if (data.choices.length === 0) return true;
+    const choice = data.choices[0];
+    if (!choice) return true;
+
+    const msg = choice.message || choice.delta;
+    const content = msg?.content;
+    const hasContent = typeof content === "string" ? content.trim().length > 0 : (Array.isArray(content) && content.length > 0);
+    const hasToolCalls = (Array.isArray(msg?.tool_calls) && msg.tool_calls.length > 0) || Boolean(msg?.function_call);
+    const hasReasoning = typeof msg?.reasoning_content === "string" ? msg.reasoning_content.trim().length > 0 : false;
+
+    const finish = choice.finish_reason;
+    const isNormalFinish = finish === "stop" || finish === "length" || finish === "tool_calls" || finish === "function_call";
+
+    if (!hasContent && !hasToolCalls && !hasReasoning && (!isNormalFinish || finish === "in_progress" || finish === "incomplete")) {
+      return true;
+    }
+  }
+
+  // Anthropic messages format
+  if (Array.isArray(data.content)) {
+    const hasContent = data.content.some((c) => (c.type === "text" && c.text?.trim().length > 0) || c.type === "tool_use");
+    const stopReason = data.stop_reason;
+    if (!hasContent && (!stopReason || stopReason === "in_progress" || stopReason === "incomplete")) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+
 function markStreamOnCompletion(result,model,policy,onFinish=null){
  if(!normalPolicy(policy).enabled&&!onFinish)return result;
  const type=result.headers.get("content-type")||"";
@@ -147,10 +202,11 @@ export function reorderByCapabilities(models, required) {
   };
 
   // Stable sort by tier (Array.prototype.sort is stable in modern engines).
-  return models
+  const ordered = models
     .map((m, i) => ({ m, i, t: tierOf(m) }))
     .sort((a, b) => a.t - b.t || a.i - b.i)
     .map((x) => x.m);
+  return ordered.every((m, i) => m === models[i]) ? models : ordered;
 }
 
 /**
@@ -250,7 +306,10 @@ export function detectRequiredCapabilities(body) {
   const contents = body.contents || body.request?.contents;                      // gemini / antigravity
   for (const c of trailingUserItems(contents)) scanContent(c.parts);
 
-  // search: temporarily disabled in auto-switch (feature not wired yet).
+  // Native search declarations are a soft preference, not a hard requirement.
+  const tools = [...(Array.isArray(body.tools) ? body.tools : []), ...(Array.isArray(body.request?.tools) ? body.request.tools : [])];
+  if (tools.some(t => /^web_search(?:_preview|_\d+)?$/.test(t?.type || "") ||
+      t?.googleSearch || t?.google_search || t?.googleSearchRetrieval)) required.add("search");
 
   return required;
 }
@@ -315,6 +374,7 @@ export function getRotatedModels(models, comboName, strategy, stickyLimit = 1) {
 export function resetComboRotation(comboName) {
   if (comboName) comboRotationState.delete(comboName);
   else comboRotationState.clear();
+  clearStickyComboSession(comboName);
 }
 
 /**
@@ -349,9 +409,34 @@ export function getComboModelsFromData(modelStr, combosData) {
  * @param {number|string} [options.comboStickyLimit=1] - Requests per combo model before switching
  * @returns {Promise<Response>}
  */
-export async function handleComboChat({ body, models, handleSingleModel, log, comboName, comboStrategy, comboStickyLimit = 1, autoSwitch = true, retryBudget = null, routingGroup = null, cooldownPolicy = null }) {
+export async function handleComboChat({ body, models, handleSingleModel, log, comboName, comboStrategy, comboStickyLimit = 1, autoSwitch = true, retryBudget = null, routingGroup = null, cooldownPolicy = null, resolveSmart = null, resolveSmartChoice = null, sessionId = null, sessionSticky = true, smartPolicy = "strict", confidenceThreshold }) {
   // Apply rotation strategy if enabled
   let rotatedModels = getRotatedModels(models, comboName, comboStrategy, comboStickyLimit);
+
+  const classifier = resolveSmart || resolveSmartChoice;
+  const stickyEnabled = comboStrategy === "smart" && sessionSticky !== false && !!sessionId;
+  const sticky = stickyEnabled ? getStickyComboModel(comboName, sessionId, rotatedModels) : null;
+  const threshold = typeof confidenceThreshold === "number" && Number.isFinite(confidenceThreshold)
+    ? Math.max(0, Math.min(1, confidenceThreshold)) : (sticky && smartPolicy !== "strict" ? 0.8 : 0.6);
+  if (comboStrategy === "smart" && rotatedModels.length > 1) {
+    const ranked = rankComboModels(rotatedModels);
+    if (smartMode() === "active" && ranked.enoughData) rotatedModels = ranked.ordered;
+    if (sticky) rotatedModels = [sticky, ...rotatedModels.filter(m => m !== sticky)];
+    if (typeof classifier === "function" && !(sticky && smartPolicy === "strict")) {
+      try {
+        const result = await classifier(body, rotatedModels);
+        const decision = result?.answers ? parseSystemOneRouteAnswer(result) : result;
+        // An adaptive change requires explicit valid confidence.
+        const selected = (sticky || result?.answers) && !Number.isFinite(decision?.confidence)
+          ? rotatedModels : orderModelsByChoice(rotatedModels, decision, threshold);
+        if (routingGroup && selected[0] !== rotatedModels[0]) {
+          routingGroup.routingEvents ||= [];
+          if (routingGroup.routingEvents.length < 20) routingGroup.routingEvents.push({type:"systemone-routing",baseline:rotatedModels[0],selected:selected[0]});
+        }
+        rotatedModels = selected;
+      } catch { /* Keep fallback order. */ }
+    }
+  }
 
   // Auto-switch: float models that satisfy the request's required capabilities to the front.
   if (autoSwitch) {
@@ -431,10 +516,19 @@ export async function handleComboChat({ body, models, handleSingleModel, log, co
   let lastError = null;
   let earliestRetryAfter = null;
   let lastStatus = null;
+  let requestScopedResult = null;
+  const preferredModel = rotatedModels[0];
+  let preferredFailed = false;
+  const clearSticky = () => {
+    if (stickyEnabled) clearStickyComboSession(comboName, sessionId);
+    preferredFailed = true;
+  };
+
 
   for (let i = 0; i < rotatedModels.length; i++) {
     if (isBudgetExhausted(retryBudget)) return budgetResponse(retryBudget);
     const modelStr = rotatedModels[i];
+    if (i > 0 && !preferredFailed) clearSticky();
     log.info("COMBO", `Trying model ${i + 1}/${rotatedModels.length}: ${modelStr}`);
 
     const routeStart=performance.now();
@@ -453,13 +547,67 @@ export async function handleComboChat({ body, models, handleSingleModel, log, co
       
       if (result.headers.get("X-TopRouter-Retry-Budget-Exhausted") === "1")
         return result;
-      // Success (2xx) - return response
+      // Success (2xx). A 2xx is necessary but NOT sufficient: some providers abort
+      // mid-generation and still return 200 with an empty stream. Peek for real
+      // content before committing to this candidate (upstream empty-failover).
       if (result.ok) {
-        const tracked=markStreamOnCompletion(result,modelStr,cooldownPolicy,
-          benchmarkObservation?.model===modelStr?
-            outcome=>onBenchmark(outcome.status):null);
-        log.info("COMBO", `Model ${modelStr} succeeded`);
-        return tracked;
+        const commit = (resp, note) => {
+          const tracked=markStreamOnCompletion(resp,modelStr,cooldownPolicy,
+            benchmarkObservation?.model===modelStr?
+              outcome=>onBenchmark(outcome.status):null);
+          if (stickyEnabled && !preferredFailed && modelStr === preferredModel) setStickyComboModel(comboName, sessionId, modelStr);
+          log.info("COMBO", `Model ${modelStr} succeeded${note ? " "+note : ""}`);
+          return tracked;
+        };
+        let peeked = null;
+        try {
+          peeked = await peekComboResponse(result, log);
+        } catch (peekErr) {
+          log.warn("COMBO", `empty-peek error on ${modelStr}, returning empty SSE: ${peekErr?.message || peekErr}`);
+          return new Response("data: [DONE]\n\n", {
+            status: 200,
+            headers: { "Content-Type": "text/event-stream" },
+          });
+        }
+
+        if (!peeked) {
+          // Non-streaming (or non-SSE) response. Zero-content JSON check on a non-final seat.
+          const isLastModel = i === rotatedModels.length - 1;
+          if (!isLastModel) {
+            const contentType = result.headers?.get?.("content-type") || "";
+            if (contentType.includes("application/json")) {
+              try {
+                const peekBody = await result.clone().json();
+                if (isZeroContentResponse(peekBody)) {
+                  log.warn("COMBO", `Model ${modelStr} returned HTTP 200 with zero usable content, falling back to next model`);
+                  lastError = "Zero usable content";
+                  lastStatus = 200;
+                  continue;
+                }
+              } catch { /* Ignore JSON parse errors */ }
+            }
+          }
+          return commit(result);
+        }
+
+        if (peeked.outcome === "content") {
+          return commit(peeked.response, peeked.timedOut ? "(peek deadline; committed)" : "");
+        }
+
+        // Empty generation: fall through unless no-retry class or last candidate.
+        const reasonLabel = peeked.finishReason || "no-content";
+        const isLast = i === rotatedModels.length - 1;
+        if (isNoRetryFinish(peeked.finishReason) || isLast) {
+          log.warn("COMBO", `Model ${modelStr} returned empty (${reasonLabel}) — ${isNoRetryFinish(peeked.finishReason) ? "no-retry class" : "last candidate"}, returning as-is`);
+          return commit(peeked.response);
+        }
+
+        log.warn("COMBO", `Model ${modelStr} returned empty (${reasonLabel}) — falling through to next candidate`);
+        // Drain/close the discarded stream in the background so its usage logging still runs.
+        peeked.response.body?.cancel?.().catch(() => {});
+        lastError = `empty generation (${reasonLabel})`;
+        if (!lastStatus) lastStatus = 502;
+        continue;
       }
 
       // Extract error info from response
@@ -483,13 +631,27 @@ export async function handleComboChat({ body, models, handleSingleModel, log, co
         try { errorText = JSON.stringify(errorText); } catch { errorText = String(errorText); }
       }
 
+      // Client disconnected / cancelled — stop immediately without burning remaining combo models.
+      if (result.status === 499) {
+        log.info("COMBO", `Client disconnected (499) during ${modelStr}; aborting combo fallback`);
+        return result;
+      }
+
       // Check if should fallback to next model
       onBenchmark(result.status);
-      const { shouldFallback, cooldownMs } = checkFallbackError(result.status, errorText);
+      const { shouldFallback, cooldownMs, requestScoped } = checkFallbackError(result.status, errorText, 0, parseModel(modelStr).provider);
       if(shouldFallback)await noteModel(modelStr,{ok:false,status:result.status,reason:errorText},cooldownPolicy);
 
+      if (requestScoped) {
+        lastError = errorText || String(result.status);
+        if (!lastStatus) lastStatus = result.status;
+        if (!requestScopedResult) requestScopedResult = result;
+        log.warn("COMBO", "Model " + modelStr + " rejected this request; trying next", { status: result.status });
+        continue;
+      }
       if (!shouldFallback) {
         log.warn("COMBO", `Model ${modelStr} failed (no fallback)`, { status: result.status });
+        if (modelStr === preferredModel) clearSticky();
         return result;
       }
 
@@ -517,6 +679,9 @@ export async function handleComboChat({ body, models, handleSingleModel, log, co
       log.warn("COMBO", `Model ${modelStr} threw error, trying next`, { error: lastError });
     }
   }
+
+  if (stickyEnabled) clearSticky();
+  if (requestScopedResult) return requestScopedResult;
 
   // All models failed
   // Use 503 (Service Unavailable) rather than 406 (Not Acceptable) — 406 implies
@@ -703,8 +868,19 @@ function collectPanel(calls, { minPanel, stragglerGraceMs, panelHardTimeoutMs })
  * @returns {Promise<Response>}
  */
 export async function handleFusionChat({ body, models, handleSingleModel, log, comboName, judgeModel, tuning, cooldownPolicy = null }) {
-  const gated = await availableModels(Array.isArray(models) ? models.filter(Boolean) : [],cooldownPolicy);
+  const configuredModels = Array.isArray(models) ? models.filter(Boolean) : [];
+  // A configured Fusion judge must belong to the Combo itself. Never allow a
+  // separate provider/model to be dispatched by an implicit judge setting.
+  if (judgeModel && (typeof judgeModel !== "string" || !configuredModels.includes(judgeModel.trim()))) {
+    return new Response(JSON.stringify({ error: { message: "Fusion judge model is not a member of this Combo" } }),
+      { status: 400, headers: { "Content-Type": "application/json" } });
+  }
+  const gated = await availableModels(configuredModels,cooldownPolicy);
   const panel = gated.models;
+  if (judgeModel && !panel.includes(judgeModel.trim())) {
+    return new Response(JSON.stringify({ error: { message: "Fusion judge model is unavailable within this Combo" } }),
+      { status: 503, headers: { "Content-Type": "application/json" } });
+  }
   if (panel.length === 0) {
     return new Response(
       JSON.stringify({ error: { message: "Fusion combo has no models" } }),
@@ -783,3 +959,10 @@ export async function handleFusionChat({ body, models, handleSingleModel, log, c
   log.info("FUSION", `Judging ${answers.length} answers with ${judge}`);
   return handleSingleModel(judgeBody, judge);
 }
+
+export {
+  getStickyComboModel,
+  setStickyComboModel,
+  clearStickyComboSession,
+  orderModelsByChoice,
+} from "./systemoneRouter.js";

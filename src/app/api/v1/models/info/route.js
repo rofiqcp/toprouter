@@ -9,6 +9,7 @@ const KIND_ENDPOINT = {
   stt: "/v1/audio/transcriptions",
   embedding: "/v1/embeddings",
   imageToText: "/v1/chat/completions",
+  systemone: "/v1/systemone",
   webSearch: "/v1/search",
   webFetch: "/v1/fetch",
 };

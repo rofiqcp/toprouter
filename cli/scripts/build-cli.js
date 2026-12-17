@@ -8,7 +8,7 @@ const cliDir = path.resolve(__dirname, "..");
 const appDir = path.resolve(cliDir, "..");
 const rootDir = path.resolve(appDir, "..");
 const cliAppDir = path.join(cliDir, "app");
-const buildHomeDir = path.join(cliDir, ".build-home");
+const os = require("os");
 const buildDistDirName = ".next-cli-build";
 const buildDistDir = path.join(appDir, buildDistDirName);
 
@@ -81,111 +81,25 @@ function copyRecursive(src, dest) {
   }
 }
 
-console.log("📦 Building TopRouter CLI package with Next.js...\n");
+function resolveStandaloneBuild(appDir, buildDistDir) {
+  let standaloneRoot = path.join(buildDistDir, "standalone");
+  if (!fs.existsSync(standaloneRoot)) {
+    throw new Error("Next.js standalone build not found: " + standaloneRoot);
+  }
 
-fs.mkdirSync(buildHomeDir, { recursive: true });
-fs.mkdirSync(path.join(buildHomeDir, "AppData", "Roaming"), { recursive: true });
-fs.mkdirSync(path.join(buildHomeDir, "AppData", "Local"), { recursive: true });
-
-// Step 0: Sync version from app/cli/package.json to app/package.json
-console.log("0️⃣  Syncing version to app/package.json...");
-const cliPkg = JSON.parse(fs.readFileSync(path.join(cliDir, "package.json"), "utf8"));
-const appPkgPath = path.join(appDir, "package.json");
-const appPkg = JSON.parse(fs.readFileSync(appPkgPath, "utf8"));
-if (appPkg.version !== cliPkg.version) {
-  appPkg.version = cliPkg.version;
-  fs.writeFileSync(appPkgPath, JSON.stringify(appPkg, null, 2) + "\n");
-  console.log(`✅ Version synced: ${cliPkg.version}\n`);
-} else {
-  console.log(`✅ Version already synced: ${cliPkg.version}\n`);
-}
-
-// Step 1: Build app with Next.js (workspace tracing root → traced node_modules in standalone).
-console.log("1️⃣  Building Next.js app...");
-try {
-  execSync("npm run build", {
-    stdio: "inherit",
-    cwd: appDir,
-    env: {
-      ...process.env,
-      HOME: buildHomeDir,
-      USERPROFILE: buildHomeDir,
-      APPDATA: path.join(buildHomeDir, "AppData", "Roaming"),
-      LOCALAPPDATA: path.join(buildHomeDir, "AppData", "Local"),
-      NEXT_DIST_DIR: buildDistDirName,
-      NEXT_TRACING_ROOT_MODE: "workspace",
-    }
-  });
-  console.log("✅ Next.js build completed\n");
-} catch (error) {
-  console.error("❌ Next.js build failed");
-  process.exit(1);
-}
-
-// Step 2: Clean old app/cli/app if exists
-console.log("2️⃣  Cleaning old app/cli/app...");
-if (fs.existsSync(cliAppDir)) {
-  fs.rmSync(cliAppDir, { recursive: true, force: true });
-}
-console.log("✅ Cleaned\n");
-
-// Step 3: Copy Next.js standalone build to app/cli/app.
-// Newer Next.js standalone output writes server.js/package.json plus .next/, src/, and
-// node_modules/ directly under .next/standalone. Older builds may still use a nested app/.
-console.log("3️⃣  Copying Next.js standalone build to app/cli/app...");
-const standaloneRoot = path.join(appDir, ".next", "standalone");
-const standaloneRootResolved = path.join(buildDistDir, "standalone");
-let standaloneRootToUse = fs.existsSync(standaloneRootResolved) ? standaloneRootResolved : standaloneRoot;
-// Next.js 16 nests standalone output under the project name when NEXT_TRACING_ROOT_MODE=workspace
-// e.g. .next-cli-build/standalone/toprouter/server.js
-const pkgName = path.basename(appDir);
-const nestedRoot = path.join(standaloneRootToUse, pkgName);
-if (fs.existsSync(path.join(nestedRoot, "server.js")) && !fs.existsSync(path.join(standaloneRootToUse, "server.js"))) {
-  console.log(`ℹ️  Detected nested standalone output: ${pkgName}/`);
-  standaloneRootToUse = nestedRoot;
-}
-const standaloneApp = fs.existsSync(path.join(standaloneRootToUse, "server.js"))
-  ? standaloneRootToUse
-  : path.join(standaloneRootToUse, "app");
-if (!fs.existsSync(standaloneApp)) {
-  console.error("❌ Next.js standalone build not found under .next/standalone");
-  console.error("Expected either .next/standalone/server.js or .next/standalone/app/");
-  process.exit(1);
-}
-copyRecursive(standaloneApp, cliAppDir);
-
-// Older nested-app layout stores traced node_modules at standalone root.
-const standaloneNodeModules = path.join(standaloneRootToUse, "node_modules");
-if (standaloneApp !== standaloneRootToUse && fs.existsSync(standaloneNodeModules)) {
-  copyRecursive(standaloneNodeModules, path.join(cliAppDir, "node_modules"));
-}
-console.log("✅ Copied standalone build\n");
-
-// Step 3a: Copy custom server (injects real socket IP, strips spoofable XFF).
-const customServerSrc = path.join(appDir, "custom-server.js");
-if (fs.existsSync(customServerSrc)) {
-  fs.copyFileSync(customServerSrc, path.join(cliAppDir, "custom-server.js"));
-  console.log("✅ Copied custom-server.js\n");
-} else {
-  console.warn("⚠️  custom-server.js not found — server will run without real-IP injection\n");
-}
-
-// Step 3b: Ensure sql.js (pure JS fallback) bundled in app/cli/app/node_modules.
-// Strip better-sqlite3 (native) — it lives in ~/.toprouter/runtime to avoid
-// Windows EBUSY during global CLI updates. node:sqlite (Node ≥22.5) is also
-// available as a no-install middle tier.
-console.log("3️⃣ b Configuring SQLite drivers...");
-function ensureModuleInBundle(pkg) {
-  const dest = path.join(cliAppDir, "node_modules", pkg);
-  if (fs.existsSync(dest)) {
-    console.log(`✅ ${pkg} already bundled`);
-    return;
+  // Next.js 16 nests standalone output under the project name when
+  // NEXT_TRACING_ROOT_MODE=workspace, e.g. standalone/9router/server.js.
+  const pkgName = path.basename(appDir);
+  const nestedRoot = path.join(standaloneRoot, pkgName);
+  if (fs.existsSync(path.join(nestedRoot, "server.js")) && !fs.existsSync(path.join(standaloneRoot, "server.js"))) {
+    console.log(`ℹ️  Detected nested standalone output: ${pkgName}/`);
+    standaloneRoot = nestedRoot;
   }
 
   const standaloneApp = fs.existsSync(path.join(standaloneRoot, "server.js"))
     ? standaloneRoot
     : path.join(standaloneRoot, "app");
-  if (!fs.existsSync(standaloneApp)) {
+  if (!fs.existsSync(path.join(standaloneApp, "server.js"))) {
     throw new Error(
       "Next.js standalone build not found under .next/standalone; " +
       "expected either .next/standalone/server.js or .next/standalone/app/",
@@ -195,8 +109,13 @@ function ensureModuleInBundle(pkg) {
   return { standaloneApp, standaloneRoot };
 }
 
+
 function copyStandaloneBuild(appDir, buildDistDir, cliAppDir) {
   const { standaloneApp, standaloneRoot } = resolveStandaloneBuild(appDir, buildDistDir);
+  const legacyAdapterDir = path.join(standaloneApp, "src", "lib", "db", "adapters");
+  if (fs.existsSync(legacyAdapterDir)) {
+    throw new Error("Legacy database adapter found in standalone build: " + legacyAdapterDir);
+  }
   copyRecursive(standaloneApp, cliAppDir);
 
   // Older nested-app layout stores traced node_modules at standalone root.
@@ -231,48 +150,54 @@ function assertRequiredApiArtifacts(cliAppDir) {
       missingArtifacts.join("\n"),
     );
   }
-  fs.mkdirSync(path.dirname(dest), { recursive: true });
-  copyRecursive(src, dest);
-  console.log(`✅ Bundled ${pkg}`);
 }
-ensureModuleInBundle("sql.js");
-const betterDir = path.join(cliAppDir, "node_modules", "better-sqlite3");
-if (fs.existsSync(betterDir)) {
-  fs.rmSync(betterDir, { recursive: true, force: true });
-  console.log("✅ Stripped better-sqlite3 (lives in ~/.toprouter/runtime)");
-}
-console.log("");
+const DEEPSEEK_POW_FILES = ["deepseek-pow-worker.mjs", "deepseek-pow-hash.js"];
 
-// Step 4: Copy static files
-console.log("4️⃣  Copying static files...");
-const staticSrc = path.join(appDir, ".next", "static");
-const staticSrcResolved = path.join(buildDistDir, "static");
-const staticDest = path.join(cliAppDir, buildDistDirName, "static");
-if (fs.existsSync(staticSrcResolved) || fs.existsSync(staticSrc)) {
-  copyRecursive(fs.existsSync(staticSrcResolved) ? staticSrcResolved : staticSrc, staticDest);
-  console.log("✅ Copied static files\n");
-} else {
-  console.log("⏭️  No static files found\n");
+// The PoW worker runs in a worker_threads Worker and resolves its relative
+// import from the filesystem, so neither Next bundling nor standalone file
+// tracing follows it: tracing ships the worker but drops deepseek-pow-hash.js
+// (9router issue 5460). Copy both explicitly instead of relying on tracing.
+function copyDeepSeekPowFiles(appDir, cliAppDir) {
+  const srcDir = path.join(appDir, "open-sse/lib");
+  const destDir = path.join(cliAppDir, "open-sse/lib");
+  for (const file of DEEPSEEK_POW_FILES) {
+    const src = path.join(srcDir, file);
+    if (!fs.existsSync(src)) {
+      throw new Error(`DeepSeek PoW source file not found: ${src}`);
+    }
+    fs.mkdirSync(destDir, { recursive: true });
+    fs.copyFileSync(src, path.join(destDir, file));
+  }
 }
 
-function buildCliPackage() {
+function assertDeepSeekPowFiles(cliAppDir) {
+  const missing = DEEPSEEK_POW_FILES
+    .map((file) => path.join(cliAppDir, "open-sse/lib", file))
+    .filter((filePath) => !fs.existsSync(filePath));
+  if (missing.length > 0) {
+    throw new Error(
+      `Required DeepSeek PoW worker file${missing.length === 1 ? " is" : "s are"} missing:\n` +
+      missing.join("\n"),
+    );
+  }
+}
+
+
+function buildCliPackage(buildHomeDir) {
   console.log("📦 Building TopRouter CLI package with Next.js...\n");
 
   fs.mkdirSync(buildHomeDir, { recursive: true });
   fs.mkdirSync(path.join(buildHomeDir, "AppData", "Roaming"), { recursive: true });
   fs.mkdirSync(path.join(buildHomeDir, "AppData", "Local"), { recursive: true });
 
-  // Step 0: Sync version from app/cli/package.json to app/package.json
-  console.log("0️⃣  Syncing version to app/package.json...");
-  const cliPkg = JSON.parse(fs.readFileSync(path.join(cliDir, "package.json"), "utf8"));
-  const appPkgPath = path.join(appDir, "package.json");
-  const appPkg = JSON.parse(fs.readFileSync(appPkgPath, "utf8"));
-  if (appPkg.version !== cliPkg.version) {
-    appPkg.version = cliPkg.version;
-    fs.writeFileSync(appPkgPath, JSON.stringify(appPkg, null, 2) + "\n");
-    console.log(`✅ Version synced: ${cliPkg.version}\n`);
-  } else {
-    console.log(`✅ Version already synced: ${cliPkg.version}\n`);
+  // The application source is authoritative; never downgrade it while packaging CLI.
+  const cliPkgPath = path.join(cliDir, "package.json");
+  const cliPkg = JSON.parse(fs.readFileSync(cliPkgPath, "utf8"));
+  const appPkg = JSON.parse(fs.readFileSync(path.join(appDir, "package.json"), "utf8"));
+  if (cliPkg.version !== appPkg.version) {
+    cliPkg.version = appPkg.version;
+    fs.writeFileSync(cliPkgPath, JSON.stringify(cliPkg, null, 2) + "\n");
+    console.log("CLI version synchronized to " + appPkg.version);
   }
 
   // Step 1: Build app with Next.js (workspace tracing root → traced node_modules in standalone).
@@ -288,13 +213,15 @@ function buildCliPackage() {
         APPDATA: path.join(buildHomeDir, "AppData", "Roaming"),
         LOCALAPPDATA: path.join(buildHomeDir, "AppData", "Local"),
         NEXT_DIST_DIR: buildDistDirName,
-        NEXT_TRACING_ROOT_MODE: "workspace",
+        NEXT_TRACING_ROOT_MODE: "project",
+        BACKEND_PORT: "",
+        TOPROUTER_PROCESS_ROLE: "",
       }
     });
     console.log("✅ Next.js build completed\n");
   } catch (error) {
     console.error("❌ Next.js build failed");
-    process.exit(1);
+    throw error;
   }
 
   // Step 2: Clean old app/cli/app if exists
@@ -313,7 +240,7 @@ function buildCliPackage() {
   } catch (error) {
     console.error("❌ Next.js standalone build not found under .next/standalone");
     console.error("Expected either .next/standalone/server.js or .next/standalone/app/");
-    process.exit(1);
+    throw error;
   }
   console.log("✅ Copied standalone build\n");
 
@@ -325,14 +252,11 @@ function buildCliPackage() {
   } else {
     console.error("❌ custom-server.js not found — without it no request can be proven local,");
     console.error("   so the packaged CLI would demand an API key for its own dashboard and /v1.");
-    process.exit(1);
+    throw new Error("Missing custom-server.js");
   }
 
-  // Step 3b: Ensure sql.js (pure JS fallback) bundled in app/cli/app/node_modules.
-  // Strip better-sqlite3 (native) — it lives in ~/.9router/runtime to avoid
-  // Windows EBUSY during global CLI updates. node:sqlite (Node ≥22.5) is also
-  // available as a no-install middle tier.
-  console.log("3️⃣ b Configuring SQLite drivers...");
+  // Step 3b: Verify runtime dependencies.
+  console.log("3️⃣ b Configuring PostgreSQL runtime dependencies...");
   function ensureModuleInBundle(pkg) {
     const dest = path.join(cliAppDir, "node_modules", pkg);
     if (fs.existsSync(dest)) {
@@ -345,35 +269,28 @@ function buildCliPackage() {
     ];
     const src = candidates.find((p) => fs.existsSync(p));
     if (!src) {
-      console.warn(`⚠️  ${pkg} not found locally — bundle will rely on node:sqlite or runtime install`);
+      console.warn(`⚠️  ${pkg} not found locally — module must be available in the standalone build`);
       return;
     }
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     copyRecursive(src, dest);
     console.log(`✅ Bundled ${pkg}`);
   }
-  ensureModuleInBundle("sql.js");
-  // `open` is external (see serverExternalPackages in next.config.mjs), so it must exist in
-  // the bundle's node_modules or every importer throws MODULE_NOT_FOUND at runtime. Output
-  // tracing normally copies it; this is the same belt-and-braces guard used for sql.js.
+  ensureModuleInBundle("pg");
   ensureModuleInBundle("open");
-  const betterDir = path.join(cliAppDir, "node_modules", "better-sqlite3");
-  if (fs.existsSync(betterDir)) {
-    fs.rmSync(betterDir, { recursive: true, force: true });
-    console.log("✅ Stripped better-sqlite3 (lives in ~/.9router/runtime)");
-  }
+  require.resolve("pg", { paths: [cliAppDir] });
+  require.resolve("open", { paths: [cliAppDir] });
   console.log("");
 
   // Step 4: Copy static files
   console.log("4️⃣  Copying static files...");
-  const staticSrc = path.join(appDir, ".next", "static");
   const staticSrcResolved = path.join(buildDistDir, "static");
   const staticDest = path.join(cliAppDir, buildDistDirName, "static");
-  if (fs.existsSync(staticSrcResolved) || fs.existsSync(staticSrc)) {
-    copyRecursive(fs.existsSync(staticSrcResolved) ? staticSrcResolved : staticSrc, staticDest);
+  if (fs.existsSync(staticSrcResolved)) {
+    copyRecursive(staticSrcResolved, staticDest);
     console.log("✅ Copied static files\n");
   } else {
-    console.log("⏭️  No static files found\n");
+    throw new Error("Missing fresh CLI static artifacts");
   }
 
   // Step 5: Copy public folder if exists
@@ -389,11 +306,10 @@ function buildCliPackage() {
 
   // Step 6: Copy vendor-chunks (required for production)
   console.log("6️⃣  Copying vendor-chunks...");
-  const vendorChunksSrc = path.join(appDir, ".next", "server", "vendor-chunks");
   const vendorChunksSrcResolved = path.join(buildDistDir, "server", "vendor-chunks");
   const vendorChunksDest = path.join(cliAppDir, buildDistDirName, "server", "vendor-chunks");
-  if (fs.existsSync(vendorChunksSrcResolved) || fs.existsSync(vendorChunksSrc)) {
-    copyRecursive(fs.existsSync(vendorChunksSrcResolved) ? vendorChunksSrcResolved : vendorChunksSrc, vendorChunksDest);
+  if (fs.existsSync(vendorChunksSrcResolved)) {
+    copyRecursive(vendorChunksSrcResolved, vendorChunksDest);
     console.log("✅ Copied vendor-chunks\n");
   } else {
     console.log("⏭️  No vendor-chunks found\n");
@@ -404,6 +320,8 @@ function buildCliPackage() {
   console.log("6️⃣ b Copying complete server artifacts...");
   mergeServerArtifacts(buildDistDir, cliAppDir);
   assertRequiredApiArtifacts(cliAppDir);
+  copyDeepSeekPowFiles(appDir, cliAppDir);
+  assertDeepSeekPowFiles(cliAppDir);
   console.log("✅ Copied complete server artifacts\n");
 
   // Step 7: Copy MITM server files (not bundled by Next.js standalone)
@@ -435,7 +353,7 @@ function buildCliPackage() {
     console.log("✅ MITM server build completed\n");
   } catch (error) {
     console.error("❌ MITM build failed");
-    process.exit(1);
+    throw error;
   }
 
   console.log("✨ CLI package build completed!");
@@ -451,11 +369,27 @@ function buildCliPackage() {
 }
 
 module.exports = {
+  assertDeepSeekPowFiles,
   assertRequiredApiArtifacts,
+  copyDeepSeekPowFiles,
   copyStandaloneBuild,
   mergeServerArtifacts,
 };
 
 if (require.main === module) {
-  buildCliPackage();
+  // Reserve the intermediate build directory atomically; never remove another build.
+  let ownsBuildDir = false;
+  let buildHomeDir;
+  try {
+    fs.mkdirSync(buildDistDir);
+    ownsBuildDir = true;
+    buildHomeDir = fs.mkdtempSync(path.join(os.tmpdir(), "toprouter-cli-"));
+    buildCliPackage(buildHomeDir);
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+  } finally {
+    if (ownsBuildDir) fs.rmSync(buildDistDir, { recursive: true, force: true });
+    if (buildHomeDir) fs.rmSync(buildHomeDir, { recursive: true, force: true });
+  }
 }

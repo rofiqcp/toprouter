@@ -15,11 +15,24 @@ function getTimeString() {
  * @param {string} options.provider - Provider name
  * @param {string} options.model - Model name
  */
-export function createStreamController({ onDisconnect, onError, log, provider, model, reqTag = "" } = {}) {
+export function createStreamController({ onDisconnect, onError, log, provider, model, reqTag = "", signal } = {}) {
   const abortController = new AbortController();
   const startTime = Date.now();
   let disconnected = false;
   let abortTimeout = null;
+  const onAbort = () => {
+    if (disconnected) return;
+    disconnected = true;
+    cleanup();
+    abortController.abort();
+    onDisconnect?.({ reason: "client_aborted", duration: Date.now() - startTime });
+  };
+  function cleanup() {
+    signal?.removeEventListener("abort", onAbort);
+    if (abortTimeout) { clearTimeout(abortTimeout); abortTimeout = null; }
+  }
+  if (signal?.aborted) onAbort();
+  else signal?.addEventListener("abort", onAbort, {once:true});
 
   // Only abnormal terminations are logged; normal completion is covered by "📊 done".
   // isError uses errorLine (always shown, ignores LOG_LEVEL) so failures survive quiet levels.
@@ -40,6 +53,7 @@ export function createStreamController({ onDisconnect, onError, log, provider, m
     handleDisconnect: (reason = "client_closed") => {
       if (disconnected) return;
       disconnected = true;
+      cleanup();
 
       // Debug-only: Responses API has no [DONE] sentinel, so codex/droid close the
       // socket on every completed request. "📊 done" is the authoritative outcome line.
@@ -58,10 +72,7 @@ export function createStreamController({ onDisconnect, onError, log, provider, m
       if (disconnected) return;
       disconnected = true;
 
-      if (abortTimeout) {
-        clearTimeout(abortTimeout);
-        abortTimeout = null;
-      }
+      cleanup();
     },
 
     // Call on error
@@ -69,10 +80,7 @@ export function createStreamController({ onDisconnect, onError, log, provider, m
       if (disconnected) return;
       disconnected = true;
 
-      if (abortTimeout) {
-        clearTimeout(abortTimeout);
-        abortTimeout = null;
-      }
+      cleanup();
 
       if (error.name === "AbortError") {
         logStream("⚡", "ABORTED");

@@ -19,7 +19,7 @@ function startBackgroundTokenRefreshFromCustomServer() {
   // In a Next standalone build, initializeApp already owns this scheduler.
   // Avoid importing raw source ESM from the CommonJS wrapper a second time,
   // which otherwise triggers Node MODULE_TYPELESS_PACKAGE_JSON warnings.
-  if (fs.existsSync(path.join(__dirname, "server.js"))) return;
+  if (process.env.TOPROUTER_PROCESS_ROLE || fs.existsSync(path.join(__dirname, "server.js"))) return;
   if (backgroundRefreshStarted) return;
   backgroundRefreshStarted = true;
   // Prefer source path (repo / standalone that still has src). Fail-open if missing
@@ -50,6 +50,43 @@ function startBackgroundTokenRefreshFromCustomServer() {
     });
 }
 
+// Only presentation routes and static assets stay in the frontend process.
+const uiPath = /^(?:\/$|\/(?:dashboard|login|landing|callback|_next|i18n|icons|providers)(?:\/|$)|\/(?:favicon\.svg|favicon\.ico|file\.svg|globe\.svg|next\.svg|vercel\.svg|window\.svg|sw\.js|robots\.txt|manifest\.webmanifest)$)/;
+const hopHeaders = new Set(["connection","keep-alive","proxy-authenticate","proxy-authorization","te","trailer","transfer-encoding","upgrade"]);
+// Isolate control-plane requests from long-lived inference streams. Both pools
+// still traverse the existing administration authorization guard.
+const adminAgent = new http.Agent({keepAlive:true,maxSockets:64,maxFreeSockets:16});
+const inferenceAgent = new http.Agent({keepAlive:true,maxSockets:128,maxFreeSockets:16});
+const inferencePath = /^\/(?:api\/)?(?:v1|v1beta|codex|responses)(?:\/|$)/;
+function withoutHopHeaders(headers) {
+  const named = new Set(String(headers.connection || "").toLowerCase().split(",").map(x=>x.trim()));
+  return Object.fromEntries(Object.entries(headers).filter(([k])=>!hopHeaders.has(k.toLowerCase())&&!named.has(k.toLowerCase())));
+}
+function forwardToAdmin(req,res,ip,viaProxy,isLoopbackProxy,pathname) {
+  const port = Number(process.env.TOPROUTER_ADMIN_PORT || "3031");
+  if (!Number.isInteger(port) || port < 1 || port > 65535 || port === Number(process.env.PORT)) {
+    res.writeHead(503);res.end("Administration backend unavailable");return;
+  }
+  const headers = withoutHopHeaders(req.headers);
+  delete headers["x-9r-peer-token"];
+  delete headers["x-9r-real-ip"];
+  delete headers["x-9r-via-proxy"];
+  delete headers["x-real-ip"];
+  delete headers["x-forwarded-for"];
+  delete headers["x-toprouter-internal-token"];
+  if (viaProxy || !isLoopbackProxy) headers["x-forwarded-for"]=ip || "unknown";
+  const upstream=http.request({hostname:"127.0.0.1",port,path:req.url,method:req.method,headers,agent:inferencePath.test(pathname) ? inferenceAgent : adminAgent,timeout:600000},reply=>{
+    res.writeHead(reply.statusCode || 502,withoutHopHeaders(reply.headers));
+    reply.pipe(res);
+    reply.on("error",()=>res.destroy());
+  });
+  upstream.on("timeout",()=>upstream.destroy(new Error("Administration backend timeout")));
+  upstream.on("error",()=>{if(!res.headersSent){res.writeHead(502);res.end("Administration backend unavailable");}else res.destroy();});
+  req.on("aborted",()=>upstream.destroy());
+  res.on("close",()=>{if(!res.writableEnded)upstream.destroy();});
+  req.pipe(upstream);
+}
+
 // Wrap Next standalone HTTP server: derive client IP from the TCP socket
 // (unspoofable) and strip client-supplied forwarding headers so downstream
 // rate-limiting keys on the real peer address instead of attacker-controlled XFF.
@@ -74,6 +111,14 @@ http.createServer = (...args) => {
     req.headers["x-9r-real-ip"] = ip;
     req.headers["x-9r-peer-token"] = PEER_TOKEN;
     if (viaProxy) req.headers["x-9r-via-proxy"] = "1";
+    if (process.env.TOPROUTER_PROCESS_ROLE === "frontend") {
+      // Never expose the private guard endpoint through the public listener.
+      let pathname;
+      try { pathname=decodeURIComponent(new URL(req.url,"http://localhost").pathname); }
+      catch { res.writeHead(400);res.end();return; }
+      if (pathname.startsWith("/api/internal/")) {res.writeHead(404);res.end();return;}
+      if (!uiPath.test(pathname)) return forwardToAdmin(req,res,ip,viaProxy,isLoopbackProxy,pathname);
+    }
     return handler(req, res);
   };
   const server = origCreate(...rest, wrapped);

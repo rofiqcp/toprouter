@@ -19,35 +19,34 @@ export function inferCatalogModelKind(model) {
   return type;
 }
 
+export function isSyntheticCooldownResult(data) {
+  return data?.classification === "LOCAL_COOLDOWN" ||
+    /OpenCode free quota cooldown active|TopRouter paused this test locally/i.test(String(data?.error || "")) ||
+    (data?.source === "toprouter_guard" &&
+      /cooldown|not sent|paused/i.test(String(data?.error || "") + " " + String(data?.note || "")));
+}
+
 export function normalizeModelTestResult(data, fallbackLatencyMs = null) {
   const latencyMs = data?.latencyMs != null && Number.isFinite(Number(data.latencyMs))
     ? Number(data.latencyMs)
     : fallbackLatencyMs != null && Number.isFinite(Number(fallbackLatencyMs))
       ? Number(fallbackLatencyMs)
       : null;
-  const hasHttpStatus = data?.status != null &&
-    Number.isInteger(Number(data.status)) &&
-    Number(data.status) >= 100 && Number(data.status) <= 599;
-  // Migrate the old diagnostics presentation without deleting historical records:
-  // a synthetic 429 from TopRouter is NOT an OpenCode upstream response.
-  const localCooldown = data?.classification === "LOCAL_COOLDOWN" ||
-    data?.source === "toprouter_guard" ||
-    /OpenCode free quota cooldown active/i.test(String(data?.error || ""));
+  const status = data?.status != null && Number.isInteger(Number(data.status)) &&
+    Number(data.status) >= 100 && Number(data.status) <= 599 ? Number(data.status) : null;
   const ok = data?.ok === true;
   return {
     ok,
     latencyMs,
-    status: !localCooldown && hasHttpStatus ? Number(data.status) : null,
-    accessed: localCooldown ? false : (data?.accessed ?? hasHttpStatus),
-    replied: localCooldown ? false : (data?.replied ?? ok),
-    error: localCooldown
-      ? "TopRouter paused this test locally after an earlier rate limit; no request was sent for this model."
-      : data?.error || null,
-    note: localCooldown ? "Not tested upstream" : data?.note || null,
-    source: localCooldown ? "toprouter_guard" : (data?.source || null),
-    classification: localCooldown ? "LOCAL_COOLDOWN" : data?.classification || (Number(data?.status) === 429 ? "RATE_LIMITED"
-      : Number(data?.status) === 410 ? "DEPRECATED"
-      : Number(data?.status) === 400 && /model is unavailable/i.test(String(data?.error || "")) ? "UNAVAILABLE"
+    status,
+    accessed: data?.accessed ?? (status !== null),
+    replied: data?.replied ?? ok,
+    error: data?.error || null,
+    note: data?.note || null,
+    source: data?.source || null,
+    classification: data?.classification || (status === 429 ? "RATE_LIMITED"
+      : status === 410 ? "DEPRECATED"
+      : status === 400 && /model is unavailable/i.test(String(data?.error || "")) ? "UNAVAILABLE"
       : ok ? "CALLABLE" : "INFERENCE_ERROR"),
   };
 }
@@ -72,7 +71,7 @@ export function sortModelIdsByTestResult(ids, results) {
 }
 
 export function formatLatencySeconds(latencyMs) {
-  if (!Number.isFinite(Number(latencyMs))) return "—";
+  if (latencyMs == null || !Number.isFinite(Number(latencyMs))) return "—";
   return `${(Number(latencyMs) / 1000).toFixed(Number(latencyMs) >= 1000 ? 2 : 3)}s`;
 }
 
@@ -90,7 +89,9 @@ export function normalizePersistedState(state) {
   const results =
     state?.results && typeof state.results === "object" && !Array.isArray(state.results)
       ? Object.fromEntries(
-          Object.entries(state.results).map(([id, result]) => [id, normalizeModelTestResult(result)])
+          Object.entries(state.results)
+            .filter(([, result]) => !isSyntheticCooldownResult(result))
+            .map(([id, result]) => [id, normalizeModelTestResult(result)])
         )
       : {};
   let summary =
@@ -98,6 +99,9 @@ export function normalizePersistedState(state) {
       ? state.summary
       : null;
 
+  // Old batch progress was based on a provider-wide synthetic cooldown.
+  // Discard only its summary, retaining independently verified model responses.
+  if (summary?.stoppedByRateLimit === true) summary = null;
   if (!summary && order.length > 0 && order.every((id) => !!results[id])) {
     const passed = order.filter((id) => results[id]?.ok === true).length;
     summary = {
@@ -108,20 +112,6 @@ export function normalizePersistedState(state) {
       failed: order.length - passed,
       testedAt: state?.updatedAt || null,
     };
-  }
-
-  // Historical TopRouter-generated 429 placeholders must never inflate the
-  // number of real upstream attempts, nor be counted as provider failures.
-  if (summary?.type === "test" || summary?.type === "test-progress") {
-    const deferred = order.filter((id) => results[id]?.classification === "LOCAL_COOLDOWN");
-    if (deferred.length > 0) {
-      const attempted = order.filter((id) => results[id] && results[id].classification !== "LOCAL_COOLDOWN");
-      const passed = attempted.filter((id) => results[id].ok === true).length;
-      summary = {
-        ...summary, completed: attempted.length, passed,
-        failed: attempted.length - passed, stoppedByRateLimit: true,
-      };
-    }
   }
   return {
     order,

@@ -116,7 +116,7 @@ function sortData(dataMap, pendingMap = {}, sortBy, sortOrder) {
 function getGroupKey(item, keyField) {
   switch (keyField) {
     case "rawModel": return item.rawModel || "Unknown Model";
-    case "accountName": return item.accountName || `Account ${item.connectionId?.slice(0, 8)}...` || "Unknown Account";
+    case "accountName": return item.accountName || (item.connectionId ? `Account ${item.connectionId.slice(0, 8)}...` : "Unknown Account");
     case "keyName": return item.keyName || "Unknown Key";
     case "endpoint": return item.endpoint || "Unknown Endpoint";
     default: return item[keyField] || "Unknown";
@@ -208,6 +208,10 @@ export default function UsageStats({ period: periodProp, setPeriod: setPeriodPro
   const sortOrder = searchParams.get("sortOrder") || "asc";
 
   const [stats, setStats] = useState(null);
+  const [refreshVersion, setRefreshVersion] = useState(0);
+  const [streamStatus, setStreamStatus] = useState("connecting");
+  const activitySnapshotRef = useRef(null);
+  const refreshTimerRef = useRef(null);
   const [loading, setLoading] = useState(true);
   const [fetching, setFetching] = useState(false);
   const [tableView, setTableView] = useState("model");
@@ -215,7 +219,6 @@ export default function UsageStats({ period: periodProp, setPeriod: setPeriodPro
   const [providers, setProviders] = useState([]);
   const [periodLocal, setPeriodLocal] = useState("today");
   const isInitialLoad = useRef(true);
-  const hasLoadedStats = useRef(false);
   const period = periodProp ?? periodLocal;
   const setPeriod = setPeriodProp ?? setPeriodLocal;
 
@@ -251,58 +254,79 @@ export default function UsageStats({ period: periodProp, setPeriod: setPeriodPro
       .catch(() => {});
   }, []);
 
-  // Fetch filtered stats via REST when period changes
+  // Full stats refresh only on a period change or request completion.
   useEffect(() => {
-    // First load: show full spinner; subsequent: show subtle fetching indicator
+    const controller = new AbortController();
     if (isInitialLoad.current) {
       isInitialLoad.current = false;
       setLoading(true);
     } else {
       setFetching(true);
     }
-
-    fetch(`/api/usage/stats?period=${period}`)
+    fetch("/api/usage/stats?period=" + encodeURIComponent(period) +
+      (refreshVersion ? "&fresh=1" : ""), {
+      cache: "no-store", signal: controller.signal,
+    })
       .then((r) => r.ok ? r.json() : null)
       .then((data) => {
+        if (controller.signal.aborted) return;
         if (data) {
-          hasLoadedStats.current = true;
-          setStats((prev) => ({ ...prev, ...data }));
+          setStats((prev) => ({ ...prev, ...data, ...(activitySnapshotRef.current || {}) }));
         }
       })
-      .catch(() => {})
+      .catch((error) => {
+        if (error.name !== "AbortError") console.error("[usage] Stats fetch failed:", error);
+      })
       .finally(() => {
-        setLoading(false);
-        setFetching(false);
+        if (!controller.signal.aborted) {
+          setLoading(false);
+          setFetching(false);
+        }
       });
-  }, [period]);
+    return () => controller.abort();
+  }, [period, refreshVersion]);
 
-  // SSE connection - real-time updates for activeRequests + recentRequests only
+  // Events originate from the actual provider proxy, never the frontend process.
   useEffect(() => {
     const es = new EventSource("/api/usage/stream");
-
-    es.onmessage = (e) => {
+    const scheduleRefresh = () => {
+      // Throttle rather than debounce: continuous traffic must still update stats.
+      if (refreshTimerRef.current) return;
+      refreshTimerRef.current = setTimeout(() => {
+        refreshTimerRef.current = null;
+        setRefreshVersion((v) => v + 1);
+      }, 450);
+    };
+    const onActivity = (event) => {
       try {
-        const data = JSON.parse(e.data);
-        // Always merge only real-time fields, never overwrite full stats from REST
-        setStats((prev) => {
-          if (!prev) return prev;
-          return {
-            ...prev,
-            activeRequests: data.activeRequests,
-            recentRequests: data.recentRequests,
-            errorProvider: data.errorProvider,
-            pending: data.pending,
-          };
-        });
-        if (hasLoadedStats.current) setLoading(false);
-      } catch (err) {
-        console.error("[SSE CLIENT] parse error:", err);
+        const data = JSON.parse(event.data);
+        const activity = {
+          activeRequests: data.activeRequests || [],
+          recentRequests: data.recentRequests || [],
+          errorProvider: data.errorProvider || "",
+          pending: data.pending || {},
+        };
+        activitySnapshotRef.current = activity;
+        setStats((prev) => prev ? { ...prev, ...activity } : prev);
+      } catch (error) {
+        console.error("[usage] Invalid live activity:", error);
       }
     };
-
-    es.onerror = () => setLoading(false);
-
-    return () => es.close();
+    es.addEventListener("activity", onActivity);
+    es.addEventListener("usage-updated", scheduleRefresh);
+    es.onopen = () => setStreamStatus("live");
+    es.onerror = () => setStreamStatus("reconnecting");
+    const onVisible = () => {
+      if (document.visibilityState === "visible") scheduleRefresh();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      clearTimeout(refreshTimerRef.current);
+      document.removeEventListener("visibilitychange", onVisible);
+      es.removeEventListener("activity", onActivity);
+      es.removeEventListener("usage-updated", scheduleRefresh);
+      es.close();
+    };
   }, []);
 
   const toggleSort = useCallback((tableType, field) => {
@@ -470,18 +494,23 @@ export default function UsageStats({ period: periodProp, setPeriod: setPeriodPro
       {/* Provider topology + Recent Requests */}
       {loading ? spinner : (
         <div className="grid min-w-0 grid-cols-1 items-stretch gap-2 lg:grid-cols-[minmax(0,2fr)_minmax(280px,1fr)]">
-          <ProviderTopology
-            providers={providers}
-            activeRequests={stats.activeRequests || []}
-            lastProvider={stats.recentRequests?.[0]?.provider || ""}
-            errorProvider={stats.errorProvider || ""}
-          />
+          <div className="relative min-w-0">
+            <ProviderTopology
+              providers={providers}
+              activeRequests={stats.activeRequests || []}
+              lastProvider={stats.recentRequests?.[0]?.provider || ""}
+              errorProvider={stats.errorProvider || ""}
+            />
+            <span className="pointer-events-none absolute bottom-3 right-3 rounded-md border border-border bg-bg/90 px-2 py-1 text-[10px] font-medium text-text-muted" title="Provider activity status">
+              {streamStatus === "live" ? "● Live" : "○ Reconnecting"}
+            </span>
+          </div>
           <RecentRequests requests={stats.recentRequests || []} />
         </div>
       )}
 
       {/* Token / Cost chart - sync period */}
-      {loading ? spinner : <UsageChart period={period} />}
+      {loading ? spinner : <UsageChart period={period} refreshKey={refreshVersion} />}
 
       {/* Table with dropdown selector */}
       <div className="flex flex-col gap-3">

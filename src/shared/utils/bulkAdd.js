@@ -24,9 +24,12 @@
  * @returns {{baseName: string, apiKey: string, providerSpecificData?: object}|null}
  */
 function parseLine(line, opts = {}) {
-  const { isCloudflareAi = false } = opts;
+  const { isCloudflareAi = false, isIbmWatsonx = false, defaultRegion = "us-south" } = opts;
   const parts = line.split("|");
 
+  if (!isCloudflareAi && /^LLM\|/i.test(line.trim())) {
+    return { baseName: 'LLM', apiKey: line.trim() };
+  }
   if (isCloudflareAi && parts.length >= 3) {
     // name|apiKey|accountId  (apiKey may itself contain pipes)
     const baseName = parts[0].trim();

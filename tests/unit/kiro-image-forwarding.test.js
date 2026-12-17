@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
+// TopRouter MITM requires a readable router key (hash-only keys cannot be reused).
+process.env.ROUTER_API_KEY = "sk_test_kiro_image";
 const { intercept } = require("../../src/mitm/handlers/kiro.js");
 
 const MODEL = "offline-test-model";

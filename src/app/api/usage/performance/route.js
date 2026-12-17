@@ -1,8 +1,9 @@
+import { resultRows } from "../../../../lib/db/queryResults.js";
 import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { getDashboardAuthSession } from "@/lib/auth/dashboardSession";
 import { getSettings } from "@/lib/localDb";
-import { getAdapter } from "@/lib/db/driver";
+import { getDatabase } from "@/lib/db/driver";
 import { aggregateObservability } from "@/lib/observability/performance";
 import { getPricingForModel } from "@/lib/db/repos/pricingRepo";
 
@@ -81,11 +82,11 @@ export async function GET(request) {
       return metricsResponse(cached.payload, exportCsv);
     }
     const cutoff = new Date(Date.now() - hours * 3600 * 1000).toISOString();
-    const db = await getAdapter();
-    const records = await db.all(
-      "SELECT data FROM requestDetails WHERE timestamp >= ? ORDER BY timestamp DESC LIMIT ?",
+    const db = await getDatabase();
+    const records = await db.query(
+      "SELECT data FROM requestdetails WHERE timestamp >= $1 ORDER BY timestamp DESC LIMIT $2",
       [cutoff, sampleLimit]
-    );
+    ).then(resultRows);
     const rows = records.map(record => {
       try { return typeof record.data === "string" ? JSON.parse(record.data) : (record.data || {}); } catch { return {}; }
     });

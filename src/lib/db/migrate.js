@@ -1,15 +1,17 @@
+import { firstRow, resultRows, withTransaction } from "./queryResults.js";
 import fs from "node:fs";
 import path from "node:path";
-import { LEGACY_FILES, DB_DIR, DATA_FILE } from "./paths.js";
+import { LEGACY_FILES, DB_DIR } from "./paths.js";
 import { TABLES, buildCreateTableSql } from "./schema.js";
 import { MIGRATIONS, latestVersion } from "./migrations/index.js";
 import { getMetaSync, setMetaSync } from "./helpers/metaStore.js";
 import { makeBackupDir, backupFile, pruneOldBackups } from "./backup.js";
 import { getAppVersion } from "./version.js";
+import { encryptConnectionData } from "./credentialVault.js";
 import { stringifyJson } from "./helpers/jsonCol.js";
 
 const MIGRATED_MARKER = path.join(DB_DIR, ".migrated-from-json");
-const _migratedAdapters = new WeakSet();
+const _migratedPools = new WeakSet();
 
 export class MigrationAborted extends Error {
   constructor(message, droppedRows) {
@@ -19,14 +21,14 @@ export class MigrationAborted extends Error {
   }
 }
 
-async function importWithAssertion(adapter, tableName, rows, insertFn, rowMeta) {
+async function importWithAssertion(database, tableName, rows, insertFn, rowMeta) {
   const dropped = [];
   for (const row of rows) {
     try { await insertFn(row); }
     catch (err) { dropped.push({ ...rowMeta(row), reason: err.message }); }
   }
-  const r = await adapter.get(`SELECT COUNT(*) as c FROM ${tableName}`);
-  const inserted = r?.c ?? 0;
+  const r = await database.query(`SELECT COUNT(*) as c FROM ${tableName}`).then(firstRow);
+  const inserted = Number(r?.c ?? 0);
   if (inserted !== rows.length) {
     console.warn(`[DB][migrate] ${tableName} row-count mismatch: expected ${rows.length}, got ${inserted}. Dropped:`, dropped);
     throw new MigrationAborted(`${tableName} row-count mismatch: expected ${rows.length}, got ${inserted}`, dropped);
@@ -38,29 +40,27 @@ function readJsonSafe(file) {
   try { return JSON.parse(fs.readFileSync(file, "utf-8")); } catch { return null; }
 }
 
-async function isFreshDb(adapter) {
+async function isFreshDb(database) {
   try {
-    const row = await adapter.get(`SELECT COUNT(*) as c FROM _meta`);
-    return !row || row.c === 0;
+    const row = await database.query(`SELECT COUNT(*) as c FROM _meta`).then(firstRow);
+    return !row || Number(row.c) === 0;
   } catch {
     return true;
   }
 }
 
-async function runVersionedMigrations(adapter) {
-  await adapter.exec(buildCreateTableSql("_meta", TABLES._meta));
+async function runVersionedMigrations(database) {
+  await database.query(buildCreateTableSql("_meta", TABLES._meta));
 
   let result = { applied: 0, from: 0, to: 0 };
-  await adapter.transaction(async (tx) => {
+  await withTransaction(database, async (tx) => {
     // Next.js build/runtime may initialize the DB from multiple processes at once.
     // Serialize the version check + migrations on PostgreSQL so only one process
     // can observe/apply a pending schema version.
-    if (adapter.driver === "pg") {
-      await tx.get(
-        `SELECT pg_advisory_xact_lock(hashtext(?)) AS locked`,
+    await tx.query(
+        "SELECT pg_advisory_xact_lock(hashtext($1)) AS locked",
         ["toprouter:schema-migration"],
-      );
-    }
+      ).then(firstRow);
 
     const current = parseInt((await getMetaSync(tx, "schemaVersion", "0")), 10) || 0;
     const target = latestVersion();
@@ -82,23 +82,23 @@ async function runVersionedMigrations(adapter) {
   return result;
 }
 
-async function syncSchemaFromTables(adapter) {
+async function syncSchemaFromTables(database) {
   for (const [tableName, def] of Object.entries(TABLES)) {
-    await adapter.exec(buildCreateTableSql(tableName, def));
+    await database.query(buildCreateTableSql(tableName, def));
 
     try {
-      const existing = await adapter.all(`SELECT name, type, cid FROM _sqlite_table_info_cache WHERE table_name = ?`, [tableName]);
+      const existing = await database.query("SELECT column_name AS name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1", [tableName.toLowerCase()]).then(resultRows);
 
       if (existing && existing.length > 0) {
         const existingNames = new Set(existing.map((r) => r.name));
         for (const [colName, colDef] of Object.entries(def.columns)) {
-          if (!existingNames.has(colName)) {
+          if (!existingNames.has(colName.toLowerCase())) {
             const safeDef = colDef
-              .replace(/PRIMARY KEY( AUTOINCREMENT)?/i, "")
+              .replace(/PRIMARY KEY/i, "")
               .replace(/UNIQUE/i, "")
               .trim();
             try {
-              await adapter.exec(`ALTER TABLE ${tableName} ADD COLUMN ${colName} ${safeDef}`);
+              await database.query(`ALTER TABLE ${tableName} ADD COLUMN ${colName} ${safeDef}`);
               console.log(`[DB][sync] +column ${tableName}.${colName}`);
             } catch (e) {
               console.warn(`[DB][sync] add column ${tableName}.${colName} failed: ${e.message}`);
@@ -107,81 +107,81 @@ async function syncSchemaFromTables(adapter) {
         }
       }
     } catch {
-      // Fallback: try PRAGMA (SQLite only) or skip for PG
+      // Versioned migrations remain the primary schema source.
     }
 
     for (const idx of def.indexes || []) {
-      try { await adapter.exec(idx); } catch {}
+      try { await database.query(idx); } catch {}
     }
   }
 }
 
-async function importLegacyMain(adapter, data) {
+async function importLegacyMain(database, data) {
   if (!data || typeof data !== "object") return;
 
   if (data.settings) {
-    await adapter.run(`INSERT INTO settings(id, data) VALUES(1, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data`, [stringifyJson(data.settings)]);
+    await database.query("INSERT INTO settings(id, data) VALUES(1, $1) ON CONFLICT(id) DO UPDATE SET data = excluded.data", [stringifyJson(data.settings)]);
   }
 
-  await importWithAssertion(adapter, "providerConnections", data.providerConnections || [], async (c) => {
+  await importWithAssertion(database, "providerConnections", data.providerConnections || [], async (c) => {
     const { id, provider, authType, name, email, priority, isActive, createdAt, updatedAt, ...rest } = c;
-    await adapter.run(
-      `INSERT OR REPLACE INTO providerConnections(id, provider, authType, name, email, priority, isActive, data, createdAt, updatedAt) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [id, provider, authType || "oauth", name || null, email || null, priority || null, isActive === false ? 0 : 1, stringifyJson(rest), createdAt || new Date().toISOString(), updatedAt || new Date().toISOString()]
+    await database.query(
+      "INSERT INTO providerconnections(id, provider, authType, name, email, priority, isActive, data, createdAt, updatedAt) VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT (id) DO UPDATE SET provider = EXCLUDED.provider, authtype = EXCLUDED.authtype, name = EXCLUDED.name, email = EXCLUDED.email, priority = EXCLUDED.priority, isactive = EXCLUDED.isactive, data = EXCLUDED.data, createdat = EXCLUDED.createdat, updatedat = EXCLUDED.updatedat",
+      [id, provider, authType || "oauth", name || null, email || null, priority || null, isActive === false ? 0 : 1, stringifyJson(encryptConnectionData(rest,id)), createdAt || new Date().toISOString(), updatedAt || new Date().toISOString()]
     );
   }, (c) => ({ id: c.id ?? null, provider: c.provider ?? null, name: c.name ?? null }));
 
-  await importWithAssertion(adapter, "providerNodes", data.providerNodes || [], async (n) => {
+  await importWithAssertion(database, "providerNodes", data.providerNodes || [], async (n) => {
     const { id, type, name, createdAt, updatedAt, ...rest } = n;
-    await adapter.run(
-      `INSERT OR REPLACE INTO providerNodes(id, type, name, data, createdAt, updatedAt) VALUES(?, ?, ?, ?, ?, ?)`,
+    await database.query(
+      "INSERT INTO providernodes(id, type, name, data, createdAt, updatedAt) VALUES($1, $2, $3, $4, $5, $6) ON CONFLICT (id) DO UPDATE SET type = EXCLUDED.type, name = EXCLUDED.name, data = EXCLUDED.data, createdat = EXCLUDED.createdat, updatedat = EXCLUDED.updatedat",
       [id, type || null, name || null, stringifyJson(rest), createdAt || new Date().toISOString(), updatedAt || new Date().toISOString()]
     );
   }, (n) => ({ id: n.id ?? null, type: n.type ?? null, name: n.name ?? null }));
 
-  await importWithAssertion(adapter, "proxyPools", data.proxyPools || [], async (p) => {
+  await importWithAssertion(database, "proxyPools", data.proxyPools || [], async (p) => {
     const { id, isActive, testStatus, createdAt, updatedAt, ...rest } = p;
-    await adapter.run(
-      `INSERT OR REPLACE INTO proxyPools(id, isActive, testStatus, data, createdAt, updatedAt) VALUES(?, ?, ?, ?, ?, ?)`,
+    await database.query(
+      "INSERT INTO proxypools(id, isActive, testStatus, data, createdAt, updatedAt) VALUES($1, $2, $3, $4, $5, $6) ON CONFLICT (id) DO UPDATE SET isactive = EXCLUDED.isactive, teststatus = EXCLUDED.teststatus, data = EXCLUDED.data, createdat = EXCLUDED.createdat, updatedat = EXCLUDED.updatedat",
       [id, isActive === false ? 0 : 1, testStatus || "unknown", stringifyJson(rest), createdAt || new Date().toISOString(), updatedAt || new Date().toISOString()]
     );
   }, (p) => ({ id: p.id ?? null }));
 
-  await importWithAssertion(adapter, "apiKeys", data.apiKeys || [], async (k) => {
-    await adapter.run(
-      `INSERT OR REPLACE INTO apiKeys(id, key, name, machineId, isActive, createdAt) VALUES(?, ?, ?, ?, ?, ?)`,
+  await importWithAssertion(database, "apiKeys", data.apiKeys || [], async (k) => {
+    await database.query(
+      "INSERT INTO apikeys(id, key, name, machineId, isActive, createdAt) VALUES($1, $2, $3, $4, $5, $6) ON CONFLICT (id) DO UPDATE SET key = EXCLUDED.key, name = EXCLUDED.name, machineid = EXCLUDED.machineid, isactive = EXCLUDED.isactive, createdat = EXCLUDED.createdat",
       [k.id, k.key, k.name || null, k.machineId || null, k.isActive === false ? 0 : 1, k.createdAt || new Date().toISOString()]
     );
   }, (k) => ({ id: k.id ?? null, name: k.name ?? null }));
 
-  await importWithAssertion(adapter, "combos", data.combos || [], async (c) => {
-    await adapter.run(
-      `INSERT OR REPLACE INTO combos(id, name, kind, models, createdAt, updatedAt) VALUES(?, ?, ?, ?, ?, ?)`,
-      [c.id, c.name, c.kind || null, stringifyJson(c.models || []), c.createdAt || new Date().toISOString(), c.updatedAt || new Date().toISOString()]
+  await importWithAssertion(database, "combos", data.combos || [], async (c) => {
+    await database.query(
+      "INSERT INTO combos(id, name, kind, models, context_limit, output_limit, createdAt, updatedAt) VALUES($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, kind = EXCLUDED.kind, models = EXCLUDED.models, context_limit = EXCLUDED.context_limit, output_limit = EXCLUDED.output_limit, createdat = EXCLUDED.createdat, updatedat = EXCLUDED.updatedat",
+      [c.id, c.name, c.kind || null, stringifyJson(c.models || []), c.tokenLimits?.contextWindow ?? null, c.tokenLimits?.maxOutput ?? null, c.createdAt || new Date().toISOString(), c.updatedAt || new Date().toISOString()]
     );
   }, (c) => ({ id: c.id ?? null, name: c.name ?? null }));
 
   for (const [alias, model] of Object.entries(data.modelAliases || {})) {
-    await adapter.run(`INSERT OR REPLACE INTO kv(scope, key, value) VALUES('modelAliases', ?, ?)`, [alias, stringifyJson(model)]);
+    await database.query("INSERT INTO kv(scope, key, value) VALUES('modelAliases', $1, $2) ON CONFLICT (scope, key) DO UPDATE SET value = EXCLUDED.value", [alias, stringifyJson(model)]);
   }
   for (const m of data.customModels || []) {
     const k = `${m.providerAlias}|${m.id}|${m.type || "llm"}`;
-    await adapter.run(`INSERT OR REPLACE INTO kv(scope, key, value) VALUES('customModels', ?, ?)`, [k, stringifyJson(m)]);
+    await database.query("INSERT INTO kv(scope, key, value) VALUES('customModels', $1, $2) ON CONFLICT (scope, key) DO UPDATE SET value = EXCLUDED.value", [k, stringifyJson(m)]);
   }
   for (const [tool, mappings] of Object.entries(data.mitmAlias || {})) {
-    await adapter.run(`INSERT OR REPLACE INTO kv(scope, key, value) VALUES('mitmAlias', ?, ?)`, [tool, stringifyJson(mappings || {})]);
+    await database.query("INSERT INTO kv(scope, key, value) VALUES('mitmAlias', $1, $2) ON CONFLICT (scope, key) DO UPDATE SET value = EXCLUDED.value", [tool, stringifyJson(mappings || {})]);
   }
   for (const [provider, models] of Object.entries(data.pricing || {})) {
-    await adapter.run(`INSERT OR REPLACE INTO kv(scope, key, value) VALUES('pricing', ?, ?)`, [provider, stringifyJson(models || {})]);
+    await database.query("INSERT INTO kv(scope, key, value) VALUES('pricing', $1, $2) ON CONFLICT (scope, key) DO UPDATE SET value = EXCLUDED.value", [provider, stringifyJson(models || {})]);
   }
 }
 
-async function importLegacyUsage(adapter, data) {
+async function importLegacyUsage(database, data) {
   if (!data || typeof data !== "object") return;
   for (const e of data.history || []) {
     const t = e.tokens || {};
-    await adapter.run(
-      `INSERT INTO usageHistory(timestamp, provider, model, connectionId, apiKey, endpoint, promptTokens, completionTokens, cost, status, tokens, meta) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    await database.query(
+      "INSERT INTO usagehistory(timestamp, provider, model, connectionId, apiKey, endpoint, promptTokens, completionTokens, cost, status, tokens, meta) VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
       [
         e.timestamp || new Date().toISOString(),
         e.provider || null, e.model || null, e.connectionId || null, e.apiKey || null, e.endpoint || null,
@@ -195,39 +195,39 @@ async function importLegacyUsage(adapter, data) {
     );
   }
   for (const [dateKey, day] of Object.entries(data.dailySummary || {})) {
-    await adapter.run(`INSERT OR REPLACE INTO usageDaily(dateKey, data) VALUES(?, ?)`, [dateKey, stringifyJson(day)]);
+    await database.query("INSERT INTO usagedaily(dateKey, data) VALUES($1, $2) ON CONFLICT (datekey) DO UPDATE SET data = EXCLUDED.data", [dateKey, stringifyJson(day)]);
   }
   if (typeof data.totalRequestsLifetime === "number") {
-    await setMetaSync(adapter, "totalRequestsLifetime", String(data.totalRequestsLifetime));
+    await setMetaSync(database, "totalRequestsLifetime", String(data.totalRequestsLifetime));
   }
 }
 
-async function importLegacyDisabled(adapter, data) {
+async function importLegacyDisabled(database, data) {
   if (!data || typeof data.disabled !== "object") return;
   for (const [provider, ids] of Object.entries(data.disabled)) {
-    await adapter.run(`INSERT OR REPLACE INTO kv(scope, key, value) VALUES('disabledModels', ?, ?)`, [provider, stringifyJson(ids || [])]);
+    await database.query("INSERT INTO kv(scope, key, value) VALUES('disabledModels', $1, $2) ON CONFLICT (scope, key) DO UPDATE SET value = EXCLUDED.value", [provider, stringifyJson(ids || [])]);
   }
 }
 
-async function importLegacyDetails(adapter, data) {
+async function importLegacyDetails(database, data) {
   if (!data || !Array.isArray(data.records)) return;
   for (const r of data.records) {
-    await adapter.run(
-      `INSERT OR REPLACE INTO requestDetails(id, timestamp, provider, model, connectionId, status, data) VALUES(?, ?, ?, ?, ?, ?, ?)`,
+    await database.query(
+      "INSERT INTO requestdetails(id, timestamp, provider, model, connectionId, status, data) VALUES($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (id) DO UPDATE SET timestamp = EXCLUDED.timestamp, provider = EXCLUDED.provider, model = EXCLUDED.model, connectionid = EXCLUDED.connectionid, status = EXCLUDED.status, data = EXCLUDED.data",
       [r.id, r.timestamp || new Date().toISOString(), r.provider || null, r.model || null, r.connectionId || null, r.status || null, stringifyJson(r)]
     );
   }
 }
 
-export async function runMigrationOnce(adapter) {
-  if (_migratedAdapters.has(adapter)) return;
-  _migratedAdapters.add(adapter);
+export async function runMigrationOnce(database) {
+  if (_migratedPools.has(database)) return;
+  _migratedPools.add(database);
 
-  const fresh = await isFreshDb(adapter);
+  const fresh = await isFreshDb(database);
 
-  const migInfo = await runVersionedMigrations(adapter);
+  const migInfo = await runVersionedMigrations(database);
 
-  await syncSchemaFromTables(adapter);
+  await syncSchemaFromTables(database);
 
   const alreadyImported = fs.existsSync(MIGRATED_MARKER);
   const legacyMain = readJsonSafe(LEGACY_FILES.main);
@@ -242,7 +242,7 @@ export async function runMigrationOnce(adapter) {
     for (const f of Object.values(LEGACY_FILES)) backupFile(f, backupDir);
 
     try {
-      await adapter.transaction(async (tx) => {
+      await withTransaction(database, async (tx) => {
         await importLegacyMain(tx, legacyMain);
         await importLegacyUsage(tx, legacyUsage);
         await importLegacyDisabled(tx, legacyDisabled);
@@ -253,33 +253,25 @@ export async function runMigrationOnce(adapter) {
     } catch (err) {
       if (err instanceof MigrationAborted) {
         console.error(`[DB][migrate] aborted: ${err.message} | legacy JSON kept | backup: ${backupDir}`);
-        return;
       }
       throw err;
     }
 
     try { fs.writeFileSync(MIGRATED_MARKER, new Date().toISOString()); } catch {}
     pruneOldBackups();
-    console.log(`[DB][migrate] JSON → SQLite in ${Date.now() - t0}ms | legacy JSON kept at DATA_DIR | backup: ${backupDir}`);
+    console.log(`[DB][migrate] JSON → PostgreSQL in ${Date.now() - t0}ms | legacy JSON kept at DATA_DIR | backup: ${backupDir}`);
     return;
   }
 
   if (fresh) {
-    await setMetaSync(adapter, "appVersion", getAppVersion());
+    await setMetaSync(database, "appVersion", getAppVersion());
     return;
   }
 
-  const oldVer = await getMetaSync(adapter, "appVersion", null);
+  const oldVer = await getMetaSync(database, "appVersion", null);
   const newVer = getAppVersion();
-  if (oldVer && oldVer !== newVer) {
-    const backupDir = makeBackupDir(`upgrade-${oldVer}-to-${newVer}`);
-    try { backupFile(DATA_FILE, backupDir); } catch {}
-    await setMetaSync(adapter, "appVersion", newVer);
-    pruneOldBackups();
-    console.log(`[DB][migrate] App ${oldVer} → ${newVer} | schema ${migInfo.from} → ${migInfo.to} | backup: ${backupDir}`);
-  } else if (migInfo.applied > 0) {
-    const backupDir = makeBackupDir(`schema-${migInfo.from}-to-${migInfo.to}`);
-    try { backupFile(DATA_FILE, backupDir); } catch {}
-    pruneOldBackups();
+  if (oldVer !== newVer) await setMetaSync(database, "appVersion", newVer);
+  if (oldVer !== newVer || migInfo.applied > 0) {
+    console.log("[DB][migrate] PostgreSQL schema", migInfo.from, "→", migInfo.to, "| app", newVer);
   }
 }
