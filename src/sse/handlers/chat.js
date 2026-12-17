@@ -385,6 +385,8 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
     };
     // Use shared chatCore
     const chatSettings = await getSettings();
+    const { active, presets } = chatSettings.customPromptConfig || {};
+    const promptPreset = chatSettings.customPromptEnabled && presets?.find(p => p.name === active);
     const providerThinking = (chatSettings.providerThinking || {})[provider] || null;
     let result;
     try { result = await handleChatCore({
@@ -400,7 +402,8 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       ccFilterNaming: !!chatSettings.ccFilterNaming,
       rtkEnabled: !!chatSettings.rtkEnabled,
       customPromptEnabled: !!chatSettings.customPromptEnabled,
-      customPrompt: chatSettings.customPrompt || "",
+      customPrompt: promptPreset?.system ?? chatSettings.customPrompt ?? "",
+      customPromptPairs: promptPreset?.pairs,
       reaAllowEnabled: !!chatSettings.reaAllowEnabled,
       headroomEnabled: !!chatSettings.headroomEnabled,
       headroomUrl: chatSettings.headroomUrl || DEFAULT_HEADROOM_URL,

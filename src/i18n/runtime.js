@@ -6,6 +6,9 @@ let translationMap = {};
 let currentLocale = DEFAULT_LOCALE;
 let reloadCallbacks = [];
 let initPromise;
+const translationCache = new Map();
+const translationLoads = new Map();
+let observer;
 
 // Read locale from cookie
 function getLocaleFromCookie() {
@@ -19,17 +22,22 @@ function getLocaleFromCookie() {
 
 // Load translation map
 async function loadTranslations(locale) {
-  if (locale === "en") {
-    translationMap = {};
-    return;
+  if (locale === "en") { if (currentLocale === locale) translationMap = {}; return; }
+  let pending = translationLoads.get(locale);
+  if (!translationCache.has(locale) && !pending) {
+    pending = fetch(`/i18n/literals/${locale}.json`).then(r => {
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      return r.json();
+    }).then(data => { translationCache.set(locale, data); return data; })
+      .finally(() => translationLoads.delete(locale));
+    translationLoads.set(locale, pending);
   }
-  
   try {
-    const response = await fetch(`/i18n/literals/${locale}.json`);
-    translationMap = await response.json();
+    const data = translationCache.get(locale) ?? await pending;
+    if (currentLocale === locale) translationMap = data;
   } catch (err) {
+    if (currentLocale === locale) translationMap = {};
     console.error("Failed to load translations:", err);
-    translationMap = {};
   }
 }
 
@@ -146,7 +154,7 @@ async function initialize() {
   // re-render (only nodeValue changes → a characterData mutation with no
   // childList event), so observing childList alone leaves later-updated labels
   // untranslated.
-  const observer = new MutationObserver((mutations) => {
+  observer = new MutationObserver((mutations) => {
     if (currentLocale === "en") return;
     mutations.forEach((mutation) => {
       if (mutation.type === "characterData") {
@@ -163,7 +171,11 @@ async function initialize() {
     });
   });
   
-  observer.observe(document.body, {
+  if (currentLocale !== "en") startObserver();
+}
+
+function startObserver() {
+  observer?.observe(document.body, {
     childList: true,
     subtree: true,
     characterData: true,
@@ -178,6 +190,8 @@ export async function reloadTranslations() {
   // Notify all registered callbacks
   reloadCallbacks.forEach(callback => callback());
   
-  // Re-process entire DOM (will use stored original text)
+  // Restore original text on English, without observing every DOM change.
+  observer?.disconnect();
   processElement(document.body);
+  if (currentLocale !== "en") startObserver();
 }

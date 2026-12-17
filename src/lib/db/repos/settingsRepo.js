@@ -63,6 +63,9 @@ const DEFAULT_SETTINGS = {
   cavemanLevel: "full",
   ponytailEnabled: false,
   ponytailLevel: "full",
+  customPromptEnabled: false,
+  customPrompt: "",
+  customPromptConfig: null,
   pxpipeEnabled: false,
   pxpipeAutoInstall: true,
   pxpipeMinChars: 25000,
@@ -91,7 +94,15 @@ export function mergeWithDefaults(raw) {
       }
     }
   }
+  const config = merged.customPromptConfig;
+  if (!Array.isArray(config?.presets)) merged.customPromptConfig = legacyPromptConfig(merged.customPrompt);
+  else merged.customPrompt = config.presets.find(p => p?.name === config.active)?.system ?? "";
   return merged;
+}
+
+function legacyPromptConfig(system) {
+  if (typeof system !== "string" || !system) return { active: "", presets: [] };
+  return { active: "Default", presets: [{ name: "Default", system, pairs: [] }] };
 }
 
 export async function getSettings() {
@@ -108,6 +119,13 @@ export async function updateSettings(updates) {
     const row = await tx.query(`SELECT data FROM settings WHERE id = 1`).then(firstRow);
     const current = row ? parseJson(row.data, {}) : {};
     next = { ...current, ...updates };
+    if (typeof updates.customPrompt === "string" && !updates.customPromptConfig) {
+      const config = current.customPromptConfig;
+      const active = config?.presets?.find(p => p.name === config.active);
+      if (active) active.system = updates.customPrompt;
+      else next.customPromptConfig = legacyPromptConfig(updates.customPrompt);
+    }
+    if (next.customPromptConfig) delete next.customPrompt;
     await tx.query(
       "INSERT INTO settings(id, data) VALUES(1, $1) ON CONFLICT(id) DO UPDATE SET data = excluded.data",
       [stringifyJson(next)],
