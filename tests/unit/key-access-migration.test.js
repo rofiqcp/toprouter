@@ -45,7 +45,8 @@ describe("apiKeys access columns: native PostgreSQL upgrade from schema v7", () 
     expect(await db.validateApiKey("sk-legacy-one")).toBe(true);
     expect((await db.getApiKeyByKey("sk-legacy-one")).access.restricted).toBe(false);
 
-    expect((await pool.query("SELECT value FROM _meta WHERE key='schemaVersion'")).rows[0].value).toBe("9");
+    const { latestVersion } = await import("@/lib/db/migrations/index.js");
+    expect((await pool.query("SELECT value FROM _meta WHERE key='schemaVersion'")).rows[0].value).toBe(String(latestVersion()));
     await fixture.reopen();
     expect((await (await import("@/lib/db/index.js")).getApiKeys()).map(k=>k.id)).toEqual(["k1","k2"]);
   });

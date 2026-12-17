@@ -1,29 +1,40 @@
-// Compare new SQLite-backed DB layer vs legacy lowdb behavior.
+// Compare PostgreSQL-backed DB behavior with legacy public API.
 // Verifies: same public API signatures + equivalent results for core operations.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 
-const originalDataDir = process.env.DATA_DIR;
-let tempDir;
-let sqliteDb;
-
+// Keep this sequential parity suite in one dedicated PostgreSQL schema.
+import pg from "pg";
+import { randomUUID } from "node:crypto";
+let tempDir, sqliteDb, pool, schema;
 beforeAll(async () => {
-  tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "9router-db-compare-"));
-  process.env.DATA_DIR = tempDir;
+  const url = new URL(process.env.DATABASE_URL || "");
+  if (!/^postgres(?:ql)?:$/.test(url.protocol) || !url.pathname.endsWith("_test")) throw Error("Dedicated test database required");
+  pool = new pg.Pool({connectionString:url.href,max:1});
+  schema = "tr_test_" + randomUUID().replaceAll("-", "");
+  await pool.query('CREATE SCHEMA "' + schema + '"');
+  url.searchParams.set("options", "-c search_path=" + schema);
+  tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "toprouter-db-parity-"));
+  vi.stubEnv("DATA_DIR", tempDir);
+  vi.stubEnv("DATABASE_URL", url.href);
+  delete global._toprouterPg;
   vi.resetModules();
   sqliteDb = await import("@/lib/db/index.js");
   await sqliteDb.initDb();
 });
-
-afterAll(() => {
-  if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true });
-  if (originalDataDir === undefined) delete process.env.DATA_DIR;
-  else process.env.DATA_DIR = originalDataDir;
+afterAll(async () => {
+  try { await global._toprouterPg?.instance?.end?.(); }
+  finally {
+    delete global._toprouterPg;
+    vi.unstubAllEnvs();
+    try { if (pool && schema) await pool.query('DROP SCHEMA IF EXISTS "' + schema + '" CASCADE'); }
+    finally { await pool?.end(); if (tempDir) fs.rmSync(tempDir,{recursive:true,force:true}); }
+  }
 });
 
-describe("DB SQLite layer — public API parity", () => {
+describe("PostgreSQL layer — public API parity", () => {
   it("settings: get → defaults; update → merge", async () => {
     const s = await sqliteDb.getSettings();
     expect(s).toBeDefined();

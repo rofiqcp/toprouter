@@ -86,7 +86,7 @@ async function run() {
         }
         if(width<1024) {
           // A legitimate first-run dialog must be dismissed before interacting with the header.
-          const modal = page.locator('div.fixed.inset-0.z-50').filter({has:page.locator('div.backdrop-blur-\\[2px\\]')});
+          const modal = page.locator('[data-router-modal][role="dialog"]');
           if (await modal.first().isVisible()) {
             console.log('INITIAL_DIALOG',p,(await modal.first().locator('h2').allTextContents()).join(' '));
             await page.keyboard.press('Escape');
