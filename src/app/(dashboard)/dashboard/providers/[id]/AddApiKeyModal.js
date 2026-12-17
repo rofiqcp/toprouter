@@ -1,7 +1,7 @@
 "use client";
 
 import AzureDeploymentPoolFields from "@/shared/components/AzureDeploymentPoolFields";
-import { getAzureDeploymentPool, parseAzureDeploymentNames } from "open-sse/providers/azureDeployment.js";
+import { parseAzureDeploymentNames } from "open-sse/providers/azureDeployment.js";
 import { useState } from "react";
 import PropTypes from "prop-types";
 import { Button, Badge, Input, Modal, Select } from "@/shared/components";

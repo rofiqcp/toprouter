@@ -12,6 +12,7 @@ const catalogFile = path.join(dataDir, "model-catalog.json");
 // One upstream record per gateway: the same short id means different things to
 // different vendors, which is what used to leak capabilities across providers.
 const upstream = {
+  kenari: { models: { "glm-5-3-flash": { limit: { context: 1000000, output: 131072 } } } },
   zai: { models: { "glm-4.6v": { modalities: { input: ["text", "image"] } } } },
   // two local ids alias this one upstream provider
   zhipuai: { models: { "glm-5-canary": { modalities: { input: ["text", "image", "pdf"] } } } },
@@ -45,6 +46,11 @@ afterAll(() => {
 });
 
 describe("model catalog", () => {
+  it("preserves custom gateway limits without borrowing from unrelated providers", () => {
+    const { providers } = build(upstream, entries);
+    expect(providers.kenari["glm-5-3-flash"]).toEqual({ contextWindow: 1000000, maxOutput: 131072 });
+    expect(providers.unrelated).toBeUndefined();
+  });
   it("keys modalities by gateway and writes no model-only key", () => {
     const { models } = build(upstream, entries);
     // upstream "zai" is filed under the local id requests arrive with...
@@ -169,7 +175,7 @@ describe("catalog schema", () => {
     }
     expect(sent[0]["if-none-match"]).toBeUndefined();
     const written = JSON.parse(fs.readFileSync(catalogFile, "utf8"));
-    expect(written.v).toBe(2);
+    expect(written.v).toBe(3);
     expect(written.models["glm:glm-4.6v"]).toEqual({ vision: true });
   });
 

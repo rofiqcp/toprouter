@@ -505,6 +505,7 @@ export async function buildModelsList(kindFilter, options = {}) {
         Array.isArray(enabledModels) && enabledModels.length > 0;
       const isCompatibleProvider =
         isOpenAICompatibleProvider(providerId) || isAnthropicCompatibleProvider(providerId);
+      const catalogProvider = isCompatibleProvider ? outputAlias : providerId;
 
       // Build kind lookup for static models so we can filter even when only IDs are exposed
       const staticModelKindById = new Map(
@@ -634,7 +635,7 @@ export async function buildModelsList(kindFilter, options = {}) {
         const liveCaps = liveCapabilitiesById.get(modelId);
         const serviceCaps = capabilitiesFromServiceKind(customKind || liveKind);
         const baseCaps = kind === LLM_KIND || allowAsLlm
-          ? { ...getCapabilitiesForModel(providerId, modelId), ...serviceCaps, ...liveCaps }
+          ? { ...getCapabilitiesForModel(providerId, modelId, catalogProvider), ...serviceCaps, ...liveCaps }
           : (liveCaps || serviceCaps);
         const caps = baseCaps && (kind === LLM_KIND || allowAsLlm)
           ? applyModelTokenLimits(baseCaps, customFor(providerId, modelId), liveCaps)

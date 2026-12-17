@@ -1,5 +1,6 @@
 "use client";
 
+import { OAUTH_RECONNECT_PROVIDERS } from "@/shared/constants/oauthReconnect.js";
 import { fetchDashboardSettings } from "@/shared/utils/fetchDashboardSettings";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useParams, useRouter } from "next/navigation";
@@ -53,6 +54,7 @@ export default function ProviderDetailPage() {
   const [providerNode, setProviderNode] = useState(null);
   const [proxyPools, setProxyPools] = useState([]);
   const [showOAuthModal, setShowOAuthModal] = useState(false);
+  const [reconnectConnectionId, setReconnectConnectionId] = useState(null);
   const [connectionsLoadError, setConnectionsLoadError] = useState("");
   const [showXiaomiMimoModal, setShowXiaomiMimoModal] = useState(false);
   const [showIFlowCookieModal, setShowIFlowCookieModal] = useState(false);
@@ -861,6 +863,13 @@ export default function ProviderDetailPage() {
     }
     fetchConnections();
     setShowOAuthModal(false);
+    setReconnectConnectionId(null);
+  };
+
+  const handleReconnect = connection => {
+    setShowEditModal(false);
+    setReconnectConnectionId(connection.id);
+    setShowOAuthModal(true);
   };
 
   const handleIFlowCookieSuccess = () => {
@@ -2224,8 +2233,9 @@ export default function ProviderDetailPage() {
           isOpen={showOAuthModal}
           provider={providerId}
           providerInfo={providerInfo}
+          reconnectConnectionId={reconnectConnectionId}
           onSuccess={handleOAuthSuccess}
-          onClose={() => setShowOAuthModal(false)}
+          onClose={() => { setShowOAuthModal(false); setReconnectConnectionId(null); }}
         />
       )}
 
@@ -2266,6 +2276,7 @@ export default function ProviderDetailPage() {
         connection={selectedConnection}
         proxyPools={proxyPools}
         onSave={handleUpdateConnection}
+        onReconnect={OAUTH_RECONNECT_PROVIDERS.has(providerId) ? handleReconnect : undefined}
         onClose={() => setShowEditModal(false)}
       />
       {isCompatible && (

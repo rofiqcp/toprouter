@@ -7,7 +7,9 @@ import {
   requestDeviceCode,
   pollForToken
 } from "@/lib/oauth/providers";
-import { createProviderConnection } from "@/models";
+import { createProviderConnection, getProviderConnectionById, updateProviderConnection } from "@/models";
+import { modelAdminAuth, modelMutationAllowed } from "@/lib/models/modelAuth";
+import { OAUTH_RECONNECT_PROVIDERS } from "@/shared/constants/oauthReconnect.js";
 import { getProviderConnections } from "@/lib/localDb";
 import { requestLease, requestStatus, resolveLeaseEndpoint, resolveMcodeDataDir, AuthLeaseError } from "open-sse/services/minimaxCodeLease.js";
 import { readDesktopPassToken } from "open-sse/shared/mimoAccount.js";
@@ -83,6 +85,34 @@ async function completeXaiManualCode(code, state) {
     stopXaiProxy();
     throw err;
   }
+}
+
+// Refresh the selected connection only after a new OAuth grant. Preserve local
+// settings, priority, activation state, and any known quota lock.
+async function saveOAuthConnection(data, reconnectId) {
+  if (!reconnectId) return createProviderConnection(data);
+  const existing = await getProviderConnectionById(reconnectId);
+  if (!existing || existing.provider !== data.provider || existing.authType !== "oauth") {
+    throw Object.assign(new Error("Reconnect target not found"), { status: 404 });
+  }
+  const emailMatch = existing.email && data.email && existing.email.toLowerCase() === data.email.toLowerCase();
+  const priorUserId = existing.providerSpecificData?.githubUserId;
+  const nextUserId = data.providerSpecificData?.githubUserId;
+  const priorLogin = existing.providerSpecificData?.githubLogin;
+  const nextLogin = data.providerSpecificData?.githubLogin;
+  const sameGitHubUser = priorUserId != null && nextUserId != null && String(priorUserId) === String(nextUserId);
+  const loginMatch = priorLogin && nextLogin && priorLogin.toLowerCase() === nextLogin.toLowerCase();
+  const verifiedSame = data.provider === "github" && priorUserId != null ? sameGitHubUser : (emailMatch || (data.provider === "github" && loginMatch));
+  if (!verifiedSame) {
+    throw Object.assign(new Error("Reconnect requires the same account"), { status: 409 });
+  }
+  const { provider, authType, name, priority, isActive, providerSpecificData, ...tokens } = data;
+  const patch = Object.fromEntries(Object.entries(tokens).filter(([,v]) => v != null));
+  if (Number(existing.errorCode) === 429) delete patch.testStatus;
+  if (providerSpecificData) patch.providerSpecificData = { ...existing.providerSpecificData, ...providerSpecificData };
+  const updated = await updateProviderConnection(existing.id, patch);
+  if (!updated) throw Object.assign(new Error("Reconnect target not found"), { status: 404 });
+  return updated;
 }
 
 /**
@@ -324,6 +354,20 @@ export async function POST(request, { params }) {
       return NextResponse.json({ error: "Invalid or empty request body" }, { status: 400 });
     }
 
+    const reconnectId = body?.reconnectConnectionId;
+    if (reconnectId != null) {
+      if (!modelMutationAllowed(request)) return NextResponse.json({ error: "Cross-site reconnect blocked" }, { status: 403 });
+      const access = await modelAdminAuth();
+      if (!access.allowed) return NextResponse.json({ error: "Dashboard login required" }, { status: access.status });
+      if (!OAUTH_RECONNECT_PROVIDERS.has(provider) || !["exchange", "poll"].includes(action) || typeof reconnectId !== "string" || !reconnectId) {
+        return NextResponse.json({ error: "Reconnect not supported for this flow" }, { status: 400 });
+      }
+      const existing = await getProviderConnectionById(reconnectId);
+      if (!existing || existing.provider !== provider || existing.authType !== "oauth") {
+        return NextResponse.json({ error: "Reconnect target not found" }, { status: 404 });
+      }
+    }
+
     if (action === "lease-connect") {
       // MiniMax Code: create a connection that borrows the desktop app's
       // sign-in over the local auth-lease pipe (authType "mcode-lease"). The
@@ -528,7 +572,7 @@ export async function POST(request, { params }) {
       });
 
       // Save to database
-      const connection = await createProviderConnection({
+      const connection = await saveOAuthConnection({
         provider,
         authType: "oauth",
         ...tokenData,
@@ -536,7 +580,7 @@ export async function POST(request, { params }) {
           ? new Date(Date.now() + tokenData.expiresIn * 1000).toISOString() 
           : null,
         testStatus: "active",
-      });
+      }, reconnectId);
 
       return NextResponse.json({ 
         success: true, 
@@ -584,7 +628,7 @@ export async function POST(request, { params }) {
       if (result.success) {
         // Save to database (legacy kimi-coding OAuth → dual-auth kimi)
         const providerId = provider === "kimi-coding" ? "kimi" : provider;
-        const connection = await createProviderConnection({
+        const connection = await saveOAuthConnection({
           provider: providerId,
           authType: "oauth",
           ...result.tokens,
@@ -592,7 +636,7 @@ export async function POST(request, { params }) {
             ? new Date(Date.now() + result.tokens.expiresIn * 1000).toISOString() 
             : null,
           testStatus: "active",
-        });
+        }, reconnectId);
 
         return NextResponse.json({ 
           success: true, 
@@ -628,6 +672,6 @@ export async function POST(request, { params }) {
     return NextResponse.json({ error: "Unknown action" }, { status: 400 });
   } catch (error) {
     console.log("OAuth POST error:", error);
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json({ error: error.message }, { status: error.status || 500 });
   }
 }
