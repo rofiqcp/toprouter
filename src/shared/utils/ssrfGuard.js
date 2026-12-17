@@ -199,17 +199,33 @@ export async function assertPublicUrlResolved(rawUrl) {
 // validated public URL can't 30x its way to an internal target. Bounded to
 // maxRedirects hops (fetch's own default following behavior has no bound
 // relevant here since we never let it auto-follow).
-export async function fetchPublic(url, init = {}, { maxRedirects = 5 } = {}) {
-  await assertPublicUrlResolved(url);
+export async function fetchPublic(url, init = {}, { maxRedirects = 5, trustedOrigins = [] } = {}) {
+  const initial = new URL(url);
+  const trusted = (target) => {
+    const u = new URL(target);
+    return ["http:", "https:"].includes(u.protocol) && !u.username && !u.password &&
+      u.origin === initial.origin && trustedOrigins.includes(u.origin);
+  };
+  const assertAllowed = target => trusted(target) ? Promise.resolve() : assertPublicUrlResolved(target);
+  await assertAllowed(url);
   let currentUrl = url;
+  let currentInit = { ...init };
   for (let hop = 0; ; hop++) {
-    const res = await fetch(currentUrl, { ...init, redirect: "manual" });
+    const res = await fetch(currentUrl, { ...currentInit, redirect: "manual" });
     const isRedirect = res.status >= 300 && res.status < 400;
     const location = isRedirect ? res.headers.get("location") : null;
     if (!location) return res;
     if (hop >= maxRedirects) throw new Error("Blocked URL: too many redirects");
     const nextUrl = new URL(location, currentUrl).toString();
-    await assertPublicUrlResolved(nextUrl);
+    await assertAllowed(nextUrl);
+    // Preserve ordinary public GET redirects without forwarding private headers
+    // or request bodies to another origin. A protected POST must not be replayed.
+    if (new URL(nextUrl).origin !== new URL(currentUrl).origin) {
+      const method = (currentInit.method || "GET").toUpperCase();
+      if (!["GET", "HEAD"].includes(method) || currentInit.body != null)
+        throw new Error("Blocked URL: cross-origin request body");
+      currentInit = { ...currentInit, headers: {} };
+    }
     currentUrl = nextUrl;
   }
 }

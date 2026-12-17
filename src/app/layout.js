@@ -1,5 +1,5 @@
 import "./fonts/inter.css";
-import { GoogleAnalytics } from "@next/third-parties/google";
+import DeferredGoogleAnalytics from "@/shared/components/DeferredGoogleAnalytics";
 import "./fonts/material-symbols-ui.css";
 import "./globals.css";
 import { ThemeProvider } from "@/shared/components/ThemeProvider";
@@ -48,7 +48,7 @@ export default function RootLayout({ children }) {
             {children}
           </RuntimeI18nProvider>
         </ThemeProvider>
-        <GoogleAnalytics gaId={"G-LC959F603F"} />
+        <DeferredGoogleAnalytics gaId={"G-LC959F603F"} />
       </body>
     </html>
   );

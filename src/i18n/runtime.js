@@ -1,6 +1,7 @@
 "use client";
 
-import { DEFAULT_LOCALE, LOCALE_COOKIE, normalizeLocale } from "./config";
+import { DEFAULT_LOCALE } from "./config";
+import { getPreferredLocale } from "./preference";
 
 let translationMap = {};
 let currentLocale = DEFAULT_LOCALE;
@@ -11,14 +12,7 @@ const translationLoads = new Map();
 let observer;
 
 // Read locale from cookie
-function getLocaleFromCookie() {
-  if (typeof document === "undefined") return DEFAULT_LOCALE;
-  const cookie = document.cookie
-    .split(";")
-    .find((c) => c.trim().startsWith(`${LOCALE_COOKIE}=`));
-  const value = cookie ? decodeURIComponent(cookie.split("=")[1]) : DEFAULT_LOCALE;
-  return normalizeLocale(value);
-}
+
 
 // Load translation map
 async function loadTranslations(locale) {
@@ -144,7 +138,7 @@ export function initRuntimeI18n() {
 
 async function initialize() {
   
-  currentLocale = getLocaleFromCookie();
+  currentLocale = getPreferredLocale();
   await loadTranslations(currentLocale);
   
   // Process existing DOM
@@ -184,7 +178,7 @@ function startObserver() {
 
 // Reload translations when locale changes
 export async function reloadTranslations() {
-  currentLocale = getLocaleFromCookie();
+  currentLocale = getPreferredLocale();
   await loadTranslations(currentLocale);
   
   // Notify all registered callbacks

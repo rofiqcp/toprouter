@@ -91,6 +91,11 @@ export const TABLES = {
       charged: "BIGINT NOT NULL DEFAULT 0",
       observed: "INTEGER NOT NULL DEFAULT 0",
       unpriced: "INTEGER NOT NULL DEFAULT 0",
+      reservedtokens: "BIGINT NOT NULL DEFAULT 0",
+      actualtokens: "BIGINT NOT NULL DEFAULT 0",
+      chargedtokens: "BIGINT NOT NULL DEFAULT 0",
+      tokenobserved: "INTEGER NOT NULL DEFAULT 0",
+      tokenunknown: "INTEGER NOT NULL DEFAULT 0",
     },
     indexes: [
       "CREATE INDEX IF NOT EXISTS idx_ga_subject_day ON gatewayadmissions(subject,daykey)",

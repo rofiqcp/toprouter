@@ -53,8 +53,14 @@ export async function getPricingForModel(provider, model) {
   if (!model) return null;
   const userPricing = await getUserPricing();
   if (provider && userPricing[provider]?.[model]) return userPricing[provider][model];
-  const { getPricingForModel: resolveConst } = await import("open-sse/providers/pricing.js");
-  return resolveConst(provider, model);
+  const { getPricingForModel: resolveConst, PROVIDER_PRICING, isFreeModel } = await import("open-sse/providers/pricing.js");
+  const fallback = resolveConst(provider, model);
+  // Preserve manually defined gateway prices and explicitly free routes.
+  if (PROVIDER_PRICING[provider]?.[model] || isFreeModel(model) ||
+      (fallback?.input === 0 && fallback?.output === 0)) return fallback;
+  const { getCatalogPricing } = await import("open-sse/providers/catalogOverride.js");
+  // Synced list rates are estimates, not subscription billing statements.
+  return getCatalogPricing(provider, model) || fallback;
 }
 
 // Atomic merge inside transaction (per-provider read-modify-write)

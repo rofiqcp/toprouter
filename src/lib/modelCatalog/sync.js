@@ -77,6 +77,23 @@ function slim(catalog) {
   return out;
 }
 
+export function toPricing(cost) {
+  if (!cost || typeof cost !== "object") return null;
+  const { input, output } = cost;
+  if (!(Number.isFinite(input) && input >= 0 && Number.isFinite(output) && output >= 0)) return null;
+  const rates = (c) => {
+    const r = { input: c.input, output: c.output, reasoning: Number.isFinite(c.reasoning) && c.reasoning >= 0 ? c.reasoning : c.output };
+    if (Number.isFinite(c.cache_read) && c.cache_read >= 0) r.cached = c.cache_read;
+    if (Number.isFinite(c.cache_write) && c.cache_write >= 0) r.cache_creation = c.cache_write;
+    return r;
+  };
+  const pricing = rates(cost);
+  const tier = (Array.isArray(cost.tiers) ? cost.tiers : []).find((t) => t?.tier?.type === "context" && Number.isFinite(t.tier.size)
+    && Number.isFinite(t.input) && t.input >= 0 && Number.isFinite(t.output) && t.output >= 0 && t.tier.size > 0);
+  if (tier) pricing.long_context = { threshold: tier.tier.size, ...rates(tier) };
+  return pricing;
+}
+
 export function build(catalog, entries) {
   // Upstream provider id -> the local ids it belongs to, taken from the registry
   // snapshot so a gateway listed upstream under another name is still filed
@@ -103,12 +120,15 @@ export function build(catalog, entries) {
   // "free" and "efficient" are router modes in one catalog and model names in
   // another, so a router mode inherited a stranger's vision.
   const models = {};
+  const prices = Object.create(null);
   for (const [providerId, provider] of Object.entries(catalog)) {
     const locals = localIds.get(providerId) || [providerId];
     const modelsById = {};
     const seen = new Set();
     for (const [modelId, model] of Object.entries(provider?.models || {})) {
       const id = baseId(modelId);
+      const pricing = toPricing(model?.cost);
+      if (pricing) for (const local of new Set([providerId, ...locals])) prices[local + ":" + modelId] = pricing;
       modelsById[id] = model;
       // A custom gateway may have its own catalog prefix without a registry entry.
       if (!registryIds.has(providerId)) {
@@ -172,7 +192,7 @@ export function build(catalog, entries) {
     if (Number.isFinite(output) && output > 0) limits.maxOutput = output;
     if (Object.keys(limits).length) (providers.minimax ||= {})[id] = limits;
   }
-  return { models, providers };
+  return { models, providers, prices };
 }
 
 // Snapshot every registered model with the capabilities the hand-written tables
@@ -224,8 +244,8 @@ export async function syncModelCatalog() {
       const catalog = await response.json();
       const etag = response.headers.get("etag") || null;
       const entries = await collectEntries();
-      const { models, providers } = build(catalog, entries);
-      const serialized = JSON.stringify({ v: CATALOG_VERSION, etag, syncedAt: Date.now(), models, providers });
+      const { models, providers, prices } = build(catalog, entries);
+      const serialized = JSON.stringify({ v: CATALOG_VERSION, etag, syncedAt: Date.now(), models, providers, prices });
 
       writeAtomic(CATALOG_FILE, serialized);
       writeAtomic(CATALOG_RAW_FILE, JSON.stringify(slim(catalog)));

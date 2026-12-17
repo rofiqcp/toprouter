@@ -365,7 +365,11 @@ async function persistRequestUsage(entry,lease) {
       const cur = await tx.query(`SELECT value FROM _meta WHERE key = 'totalRequestsLifetime'`).then(firstRow);
       const next = (cur ? parseInt(cur.value, 10) : 0) + 1;
       await tx.query("INSERT INTO _meta(key, value) VALUES('totalRequestsLifetime', $1) ON CONFLICT(key) DO UPDATE SET value = excluded.value", [String(next)]);
-      await recordAdmissionUsage(tx,lease,cost == null ? null : Math.ceil(cost*1000000));
+      const measuredPrompt = tokens.prompt_tokens ?? tokens.input_tokens;
+      const measuredOutput = tokens.completion_tokens ?? tokens.output_tokens;
+      const measuredTotal = Number.isSafeInteger(tokens.total_tokens) && tokens.total_tokens >= 0 ? tokens.total_tokens :
+        (Number.isSafeInteger(measuredPrompt) && measuredPrompt >= 0 && Number.isSafeInteger(measuredOutput) && measuredOutput >= 0 ? measuredPrompt + measuredOutput : null);
+      await recordAdmissionUsage(tx,lease,cost == null ? null : Math.ceil(cost*1000000),measuredTotal);
       inserted = true;
     });
 

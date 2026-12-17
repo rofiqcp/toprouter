@@ -101,7 +101,8 @@ async function tryDedicatedProvider({ provider, providerConfig, body, credential
   log?.info?.("SEARCH", `${provider.id} | "${params.query.slice(0, 80)}" | type=${params.searchType}`);
 
   try {
-    const resp = await fetchPublic(url, { ...init, headers: sanitizeHeaders(init.headers), signal: controller.signal }, { maxRedirects: providerConfig.maxRedirects });
+    const resp = await fetchPublic(url, { ...init, headers: sanitizeHeaders(init.headers), signal: controller.signal }, { maxRedirects: providerConfig.maxRedirects,
+      trustedOrigins: provider.id === "searxng" && providerConfig.authType === "none" ? [new URL(providerConfig.baseUrl).origin] : [] });
     clearTimeout(timer);
     if (!resp.ok) {
       const errText = await resp.text().catch(() => "");

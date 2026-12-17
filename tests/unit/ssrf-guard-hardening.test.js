@@ -130,6 +130,17 @@ describe("fetchPublic: redirect-target re-validation from #3714", () => {
     expect(global.fetch.mock.calls[1][0]).toBe("https://hop2.example.test/");
   });
 
+  it("drops all provider headers on cross-origin GET redirects", async () => {
+    global.fetch = vi.fn().mockResolvedValueOnce(new Response(null,{status:302,headers:{location:"https://hop2.example.test/"}})).mockResolvedValueOnce(new Response("ok"));
+    await fetchPublic("https://hop1.example.test/",{headers:{Authorization:"Bearer fixture","X-Api-Key":"fixture"}});
+    expect(global.fetch.mock.calls[1][1].headers).toEqual({});
+  });
+  it("does not replay a protected POST body to another origin", async () => {
+    global.fetch = vi.fn().mockResolvedValueOnce(new Response(null,{status:307,headers:{location:"https://hop2.example.test/"}}));
+    await expect(fetchPublic("https://hop1.example.test/",{method:"POST",body:"fixture"})).rejects.toThrow(/cross-origin request body/);
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+  });
+
   it("bounds the redirect chain instead of looping forever", async () => {
     global.fetch = vi.fn(async (url) => new Response(null, {
       status: 302,
@@ -142,6 +153,37 @@ describe("fetchPublic: redirect-target re-validation from #3714", () => {
   it("rejects the initial URL before ever calling fetch", async () => {
     global.fetch = vi.fn();
     await expect(fetchPublic("http://127.0.0.1/steal")).rejects.toThrow();
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
+  it("allows a trusted (deployment-configured) internal origin", async () => {
+    global.fetch = vi.fn(async () => new Response("ok", { status: 200 }));
+
+    const res = await fetchPublic("http://localhost:8888/search", {}, {
+      trustedOrigins: ["http://localhost:8888"],
+    });
+
+    expect(await res.text()).toBe("ok");
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("still blocks a redirect out of a trusted origin to a different internal host", async () => {
+    global.fetch = vi.fn(async () => new Response(null, {
+      status: 302,
+      headers: { Location: "http://127.0.0.1:22/" },
+    }));
+
+    await expect(fetchPublic("http://localhost:8888/search", {}, {
+      trustedOrigins: ["http://localhost:8888"],
+    })).rejects.toThrow(/Blocked URL/);
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores a trusted origin that does not match the request origin", async () => {
+    global.fetch = vi.fn();
+    await expect(fetchPublic("http://169.254.169.254/latest/meta-data", {}, {
+      trustedOrigins: ["http://localhost:8888"],
+    })).rejects.toThrow(/Blocked URL/);
     expect(global.fetch).not.toHaveBeenCalled();
   });
 });

@@ -11,7 +11,9 @@ export function normalizeKeyPolicy(input) {
   const expiresAt = input.expiresAt == null ? null : new Date(input.expiresAt);
   if (expiresAt && !Number.isFinite(expiresAt.getTime())) throw new TypeError("Invalid key expiry");
   const quota = normalizeQuota(input.quota);
-  return { restricted: input.restricted, allow: [...new Set(allow)], expiresAt: expiresAt?.toISOString() ?? null, ...(quota ? { quota } : {}) };
+  if (input.note != null && (typeof input.note !== "string" || input.note.length > 1000)) throw new TypeError("Invalid key note");
+  const note = input.note?.trim();
+  return { restricted: input.restricted, allow: [...new Set(allow)], expiresAt: expiresAt?.toISOString() ?? null, ...(quota ? { quota } : {}), ...(note ? { note } : {}) };
 }
 export function decodeKeyPolicy(raw) {
   if (raw == null) return normalizeKeyPolicy(null);
@@ -31,14 +33,19 @@ export function normalizeQuota(input) {
   if (typeof input !== "object" || Array.isArray(input)) throw new TypeError("Invalid quota");
   const quota = {};
   for (const [field, maximum] of Object.entries({ requestsPerMinute: 100000, requestsPerDay: 10000000,
-    maxConcurrent: 10000, dailyBudgetMicros: 1000000000000, reserveMicros: 1000000000000 })) {
+    maxConcurrent: 10000, dailyBudgetMicros: 1000000000000, weeklyBudgetMicros: 1000000000000, monthlyBudgetMicros: 1000000000000, reserveMicros: 1000000000000, dailyTokenBudget: 1000000000000, weeklyTokenBudget: 1000000000000, monthlyTokenBudget: 1000000000000, reserveTokens: 1000000000000 })) {
     if (input[field] == null) continue;
     if (!Number.isSafeInteger(input[field]) || input[field] < 1 || input[field] > maximum)
       throw new TypeError("Invalid quota: " + field);
     quota[field] = input[field];
   }
-  if ((quota.dailyBudgetMicros != null) !== (quota.reserveMicros != null) ||
-      quota.reserveMicros > quota.dailyBudgetMicros)
-    throw new TypeError("Daily budget requires a valid per-request reservation");
+  for (const [fields, reserve] of [
+    [["dailyBudgetMicros", "weeklyBudgetMicros", "monthlyBudgetMicros"], "reserveMicros"],
+    [["dailyTokenBudget", "weeklyTokenBudget", "monthlyTokenBudget"], "reserveTokens"],
+  ]) {
+    const budgets = fields.map(f => quota[f]).filter(v => v != null);
+    if (Boolean(budgets.length) !== (quota[reserve] != null) ||
+        budgets.some(v => quota[reserve] > v)) throw new TypeError("Budget requires a valid per-request reservation: " + reserve);
+  }
   return Object.keys(quota).length ? quota : null;
 }

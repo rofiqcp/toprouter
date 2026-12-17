@@ -9,6 +9,12 @@ const fields = [
   ["requestsPerDay", "Requests / day (UTC)"],
   ["maxConcurrent", "Maximum active requests"],
   ["dailyBudgetMicros", "Daily budget (USD)"],
+  ["weeklyBudgetMicros", "Weekly budget (USD)"],
+  ["monthlyBudgetMicros", "Monthly budget (USD)"],
+  ["dailyTokenBudget", "Daily token budget"],
+  ["weeklyTokenBudget", "Weekly token budget"],
+  ["monthlyTokenBudget", "Monthly token budget"],
+  ["reserveTokens", "Reservation per request (tokens)"],
   ["reserveMicros", "Reservation per request (USD)"],
 ];
 const money = name => name.endsWith("Micros");
@@ -19,6 +25,8 @@ function localDate(value) {
   return Number.isFinite(d.getTime()) ? new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,16) : "";
 }
 export default function KeyPolicyModal({ apiKey, onClose, onSaved }) {
+  const [name,setName]=useState(apiKey.name || "");
+  const [note,setNote]=useState(apiKey.policy?.note || "");
   const [restricted,setRestricted]=useState(apiKey.policy?.restricted===true);
   const [allow,setAllow]=useState((apiKey.policy?.allow||[]).join("\n"));
   const [expiry,setExpiry]=useState(localDate(apiKey.policy?.expiresAt));
@@ -52,9 +60,10 @@ export default function KeyPolicyModal({ apiKey, onClose, onSaved }) {
           quota[name]=Number(value);
         }
       }
-      const policy=normalizeKeyPolicy({restricted,allow:allow.split("\n").map(x=>x.trim()).filter(Boolean),
+      if (!name.trim()) throw new Error("Name is required");
+      const policy=normalizeKeyPolicy({note,restricted,allow:allow.split("\n").map(x=>x.trim()).filter(Boolean),
         expiresAt:expiry?new Date(expiry).toISOString():null,quota});
-      const res=await fetch(url,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({policy})});
+      const res=await fetch(url,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({name:name.trim(),policy})});
       const data=await res.json();
       if(!res.ok)throw new Error(data.error||"Failed to save policy");
       onSaved(data.key);
@@ -67,6 +76,9 @@ export default function KeyPolicyModal({ apiKey, onClose, onSaved }) {
         <div>Requests today: {summary.requests}</div><div>Active: {summary.active}</div>
         <div>Charged: ${dollars(summary.chargedMicros)}</div><div>Measured: ${dollars(summary.actualMicros)}</div>
       </div>}
+      {summary?.periods && <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">{Object.entries(summary.periods).map(([period,usage]) => <div key={period} className="rounded-lg bg-surface-2 p-3 text-xs"><div className="capitalize font-medium">{period}</div><div>USD {dollars(usage.chargedMicros)}</div><div>{usage.chargedTokens.toLocaleString()} tokens</div><div>Reset: {new Date(usage.resetAt).toLocaleString()}</div></div>)}</div>}
+      <Input label="Key name" value={name} onChange={e=>setName(e.target.value)} maxLength={128}/>
+      <Input label="Note" value={note} onChange={e=>setNote(e.target.value)} maxLength={1000}/>
       <Toggle checked={restricted} onChange={setRestricted} label="Restrict allowed targets"/>
       {restricted && <label className="flex flex-col gap-1 text-sm">Allowed targets (one per line)
         <textarea rows={4} className="rounded-lg bg-surface-2 border border-border-subtle p-2 font-mono text-xs" value={allow} onChange={e=>setAllow(e.target.value)}
@@ -77,7 +89,7 @@ export default function KeyPolicyModal({ apiKey, onClose, onSaved }) {
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         {fields.map(([name,label])=><Input key={name} label={label} type="text" inputMode={money(name)?"decimal":"numeric"} placeholder="Unlimited" value={values[name]} onChange={e=>setValues(old=>({...old,[name]:e.target.value}))}/>)}
       </div>
-      <p className="text-xs text-text-muted">Daily budget and reservation must be set together. Actual usage may exceed the reservation; unknown or failed usage retains its reservation. Limits apply to requests admitted after saving.</p>
+      <p className="text-xs text-text-muted">Each budget requires a per-request reservation of the same unit. Periods reset at UTC midnight (Monday for weekly). Ledger counts admitted requests after limits are enabled; earlier usage is not backfilled. Actual usage may exceed the reservation; unknown or failed usage retains its reservation. Limits apply to requests admitted after saving.</p>
       {error && <p role="alert" className="text-sm text-red-500">{error}</p>}
       <div className="flex gap-2"><Button fullWidth onClick={save} disabled={busy}>{busy?"Saving…":"Save policy"}</Button><Button fullWidth variant="ghost" onClick={onClose} disabled={busy}>Cancel</Button></div>
     </div>
