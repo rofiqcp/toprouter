@@ -1,3 +1,4 @@
+import desearch from "./desearch.js";
 // Auto-generated: static imports for all registry entries
 import p0 from "./alicode-intl.js";
 import p1 from "./alicode.js";
@@ -178,6 +179,7 @@ import qwenCli from "./qwen-cli.js";
 import codebuddy from "./codebuddy.js";
 
 export default [
+  desearch,
   p0,
   p1,
   p2,

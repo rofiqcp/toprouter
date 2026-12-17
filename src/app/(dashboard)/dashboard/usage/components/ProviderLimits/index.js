@@ -9,7 +9,7 @@ import Toggle from "@/shared/components/Toggle";
 import Tooltip from "@/shared/components/Tooltip";
 import {
   parseQuotaData,
-  calculatePercentage,
+  getQuotaAvailability,
   filterQuotasByVisibility,
   getHiddenQuotaRows,
   getQuotaVisibilityKey,
@@ -32,7 +32,6 @@ import {
   QUOTA_CACHE_KEY,
   REFRESH_INTERVAL_MS,
   CLAUDE_REFRESH_INTERVAL_MS,
-  DEPLETED_QUOTA_THRESHOLD,
   AUTO_REFRESH_STORAGE_KEY,
   CONNECTIONS_PAGE_SIZE,
   ACCOUNT_PAGE_SIZE_OPTIONS,
@@ -742,16 +741,6 @@ export default function ProviderLimits() {
     [connections, quotaData, expiringFirst, providerFilter, quotaSortMode],
   );
 
-  // Connection is depleted when any quota entry hit the threshold
-  const isConnectionDepleted = (conn) => {
-    const quotas = quotaData[conn.id]?.quotas;
-    if (!quotas?.length) return false;
-    return quotas.some((q) => {
-      if (!q.total || q.total <= 0) return false;
-      return calculatePercentage(q.used, q.total) <= DEPLETED_QUOTA_THRESHOLD;
-    });
-  };
-
   const bulkSetActive = useCallback(
     async (targetIds, isActive) => {
       if (!targetIds.length || bulkToggling) return;
@@ -778,16 +767,14 @@ export default function ProviderLimits() {
 
   const handleDisableDepleted = () => {
     const ids = sortedConnections
-      .filter((c) => (c.isActive ?? true) && isConnectionDepleted(c))
+      .filter((c) => (c.isActive ?? true) && getQuotaAvailability(quotaData[c.id]?.quotas) === "depleted")
       .map((c) => c.id);
     bulkSetActive(ids, false);
   };
 
   const handleEnableAvailable = () => {
     const ids = sortedConnections
-      .filter((c) => !(c.isActive ?? true) && !isConnectionDepleted(c) &&
-        (!["qwen-cli", "codebuddy", "codebuddy-cn", "codebuddy-intl"].includes(c.provider) ||
-          (quotaData[c.id]?.quotas || []).some(q => Number.isFinite(q.total) && q.total > 0)))
+      .filter((c) => c.isActive === false && getQuotaAvailability(quotaData[c.id]?.quotas) === "available")
       .map((c) => c.id);
     bulkSetActive(ids, true);
   };

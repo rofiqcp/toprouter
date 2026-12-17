@@ -1,3 +1,4 @@
+import { probeDesearchApiKey } from "open-sse/services/desearch.js";
 import { createKimiApiKeyProbe, isKimiApiKeyAccepted } from "open-sse/services/kimi.js";
 import { NextResponse } from "next/server";
 import { getProviderNodeById } from "@/models";
@@ -251,6 +252,8 @@ export async function POST(request) {
         const valid = isNousApiKeyAccepted(res.status);
         return NextResponse.json({ valid, error: valid ? null : getNousApiKeyValidationError(res.status) });
       }
+
+      if (provider === "desearch") return NextResponse.json(await probeDesearchApiKey(apiKey));
 
       // Generic probe for webSearch/webFetch providers (config-driven)
       const webResult = await probeWebProvider(provider, apiKey);

@@ -1,3 +1,4 @@
+import { getAzureDeploymentPool } from "open-sse/providers/azureDeployment.js";
 import { getProviderQuotaSnapshots } from "@/lib/db/repos/providerQuotaRepo.js";
 import { quotaWindowDecision } from "@/lib/quota/normalize.js";
 import { getProviderConnections, validateApiKey, updateProviderConnection, getSettings, getProxyPools } from "@/lib/localDb";
@@ -118,7 +119,14 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
     }
 
     // Filter out model-locked, excluded, and Antigravity quota-exhausted connections.
+    const azureDeployment = providerId === "azure" && model;
+    const azurePoolOwnsModel = azureDeployment && connections.some(c => getAzureDeploymentPool(c.providerSpecificData).includes(model));
     const availableConnections = connections.filter(c => {
+      if (azureDeployment) {
+        const data = c.providerSpecificData;
+        if (data?.deploymentMode === "pool" && !getAzureDeploymentPool(data).includes(model)) return false;
+        if (data?.deploymentMode !== "pool" && azurePoolOwnsModel && data?.deployment !== model) return false;
+      }
       if (excludeSet.has(c.id)) return false;
       if (quotaDecisions.get(c.id)?.blocked) return false;
       if (isModelLockActive(c, model)) return false;

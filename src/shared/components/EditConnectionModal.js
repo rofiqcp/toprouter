@@ -1,5 +1,7 @@
 "use client";
 
+import AzureDeploymentPoolFields from "@/shared/components/AzureDeploymentPoolFields";
+import { getAzureDeploymentPool, parseAzureDeploymentNames } from "open-sse/providers/azureDeployment.js";
 import { useState, useEffect } from "react";
 import PropTypes from "prop-types";
 import Modal from "@/shared/components/Modal";
@@ -19,8 +21,11 @@ export default function EditConnectionModal({ isOpen, connection, proxyPools, on
     azureEndpoint: "",
     apiVersion: "2024-10-01-preview",
     deployment: "",
+    deploymentMode: "fixed",
+    deploymentNames: "",
     organization: "",
   });
+  const azurePool = parseAzureDeploymentNames(azureData.deploymentNames);
   const [cloudflareData, setCloudflareData] = useState({ accountId: "" });
   const [ibmData, setIbmData] = useState({ projectId: "" });
   const [awsData, setAwsData] = useState({ profile: "", region: "", accessKeyId: "", sessionToken: "" });
@@ -45,6 +50,8 @@ export default function EditConnectionModal({ isOpen, connection, proxyPools, on
           azureEndpoint: connection.providerSpecificData.azureEndpoint || "",
           apiVersion: connection.providerSpecificData.apiVersion || "2024-10-01-preview",
           deployment: connection.providerSpecificData.deployment || "",
+          deploymentMode: connection.providerSpecificData.deploymentMode === "pool" ? "pool" : "fixed",
+          deploymentNames: getAzureDeploymentPool(connection.providerSpecificData).join(", "),
           organization: connection.providerSpecificData.organization || "",
         });
       }
@@ -191,9 +198,12 @@ export default function EditConnectionModal({ isOpen, connection, proxyPools, on
       // Add Azure-specific data if this is an Azure connection
       if (isAzure) {
         updates.providerSpecificData = {
+          ...connection.providerSpecificData,
           azureEndpoint: azureData.azureEndpoint,
           apiVersion: azureData.apiVersion,
           deployment: azureData.deployment,
+          deploymentMode: azureData.deploymentMode,
+          ...(azureData.deploymentMode === "pool" ? { enabledModels: azurePool } : connection.providerSpecificData?.deploymentMode === "pool" ? { enabledModels: [] } : {}),
           organization: azureData.organization,
         };
       }
@@ -289,6 +299,7 @@ export default function EditConnectionModal({ isOpen, connection, proxyPools, on
                 placeholder="2024-10-01-preview"
                 hint="Azure OpenAI API version to use"
               />
+              <AzureDeploymentPoolFields data={azureData} onChange={setAzureData} />
               <Input
                 label="Organization"
                 value={azureData.organization}
