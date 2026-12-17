@@ -120,6 +120,12 @@ export function keyAccessDeniedResponse(ctx, requested) {
  * Call with the requested string BEFORE combo expansion.
  * @returns {Promise<Response|null>} a 403 Response, or null when allowed.
  */
+export async function isRestrictedKeyModelAllowed(ctx, requested, kind = "llm") {
+  if (!ctx || typeof requested !== "string" || !requested) return false;
+  if (kind === "webSearch" || kind === "webFetch") return !(await enforceKeyAccessProvider(ctx, requested, await getComboModels(requested)));
+  return !(await enforceKeyAccess(ctx, requested));
+}
+
 export async function enforceKeyAccess(ctx, requested) {
   if (!ctx) return null;
   if (typeof requested !== "string" || !requested) return keyAccessDeniedResponse(ctx, String(requested ?? ""));

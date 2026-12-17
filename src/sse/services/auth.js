@@ -89,6 +89,7 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
         }
       }
     }
+    if (options?.authType) connections = connections.filter(c => c.authType === options.authType);
     log.debug("AUTH", `${provider} | total connections: ${connections.length}, excludeIds: ${excludeSet.size > 0 ? [...excludeSet].join(",") : "none"}, model: ${model || "any"}`);
 
     if (connections.length === 0) {

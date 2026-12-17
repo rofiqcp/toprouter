@@ -1,3 +1,4 @@
+import { resolveMiniMaxModels } from "open-sse/services/minimaxModels.js";
 import { resolveCommandCodeModels } from "open-sse/services/commandcodeModels.js";
 import { NOUS_MODELS_URL, normalizeNousModels } from "open-sse/services/nous.js";
 import { NextResponse } from "next/server";
@@ -135,6 +136,10 @@ const buildOAuthResolver = ({ refreshFn, fetchFn, parseFn, errorLabel }) => asyn
 
 // Provider models endpoints configuration
 const PROVIDER_MODELS_CONFIG = {
+  minimax: { customResolver: async (conn) => {
+    const proxy = await resolveConnectionProxyConfig(conn.providerSpecificData || {});
+    return (await resolveMiniMaxModels(conn, (url, options) => proxyAwareFetch(url, options, proxy))) ?? { models: getStaticProviderModels("minimax"), warning: "MiniMax live catalog unavailable; using static catalog." };
+  } },
   commandcode: {
     customResolver: async (connection) => {
       if (!connection.apiKey && !connection.accessToken) return {error:"No valid token found",status:401};

@@ -1,3 +1,5 @@
+import { proxyAwareFetch } from "open-sse/utils/proxyFetch.js";
+import { resolveMiniMaxModels } from "open-sse/services/minimaxModels.js";
 import { PROVIDER_MODELS, PROVIDER_ID_TO_ALIAS, getModelKind } from "@/shared/constants/models";
 import {
   ALIAS_TO_ID,
@@ -60,6 +62,10 @@ const ALIAS_TO_PROVIDER_ID = {
 // returns { models: [{ id, name? }, ...] } | null on failure.
 // Adding a provider here makes /v1/models prefer the live catalog for it.
 const LIVE_MODEL_RESOLVERS = {
+  minimax: async (conn) => {
+    const proxy = await resolveConnectionProxyConfig(conn.providerSpecificData || {});
+    return resolveMiniMaxModels(conn, (url, options) => proxyAwareFetch(url, options, proxy));
+  },
   kiro: async (conn) => {
     const result = await resolveKiroModels({
       accessToken: conn.accessToken,

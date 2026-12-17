@@ -1,3 +1,4 @@
+import { createKimiApiKeyProbe, isKimiApiKeyAccepted } from "open-sse/services/kimi.js";
 import { getProviderConnectionById, updateProviderConnection } from "@/lib/localDb";
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
 import { testProxyUrl } from "@/lib/network/proxyTest";
@@ -633,13 +634,10 @@ async function testApiKeyConnection(connection, effectiveProxy = null) {
         return { valid, error: valid ? null : "Invalid API key" };
       }
       case "kimi": {
-        const res = await fetchWithConnectionProxy("https://api.kimi.com/coding/v1/messages", {
-          method: "POST",
-          headers: { "x-api-key": connection.apiKey, "anthropic-version": "2023-06-01", "content-type": "application/json" },
-          body: JSON.stringify({ model: "kimi-latest", max_tokens: 1, messages: [{ role: "user", content: "test" }] }),
-        }, effectiveProxy);
-        const valid = res.status !== 401 && res.status !== 403;
-        return { valid, error: valid ? null : "Invalid API key" };
+        const probe = createKimiApiKeyProbe(connection.apiKey);
+        const res = await fetchWithConnectionProxy(probe.url, { ...probe.options, redirect: "error", signal: AbortSignal.timeout(8000) }, effectiveProxy);
+        const valid = probe.options.method === "GET" ? res.ok : isKimiApiKeyAccepted(res.status);
+        return { valid, error: valid ? null : `Kimi validation failed (${res.status})` };
       }
       case "alicode":
       case "alicode-intl":

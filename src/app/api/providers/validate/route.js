@@ -1,3 +1,4 @@
+import { createKimiApiKeyProbe, isKimiApiKeyAccepted } from "open-sse/services/kimi.js";
 import { NextResponse } from "next/server";
 import { getProviderNodeById } from "@/models";
 import { isOpenAICompatibleProvider, isAnthropicCompatibleProvider, isCustomEmbeddingProvider, AI_PROVIDERS } from "@/shared/constants/providers";
@@ -315,7 +316,6 @@ export async function POST(request) {
 
         case "glm":
         case "glm-cn":
-        case "kimi":
         case "minimax":
         case "minimax-cn":
         case "alicode-intl":
@@ -349,6 +349,12 @@ export async function POST(request) {
             // 400 = model resolution error but auth passed (e.g. agentrouter "no available channel")
             isValid = res.status !== 401 && res.status !== 403;
           }
+          break;
+        }
+        case "kimi": {
+          const probe = createKimiApiKeyProbe(apiKey);
+          const res = await fetch(probe.url, { ...probe.options, redirect: "error", signal: AbortSignal.timeout(8000) });
+          isValid = probe.options.method === "GET" ? res.ok : isKimiApiKeyAccepted(res.status);
           break;
         }
         case "volcengine-ark":

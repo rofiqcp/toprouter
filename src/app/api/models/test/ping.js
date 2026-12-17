@@ -1,3 +1,5 @@
+import { isRestrictedKeyModelAllowed } from "@/sse/services/keyAccess.js";
+import { stripModelContextMarker } from "open-sse/utils/modelMarkers.js";
 import { getModelMeta } from "open-sse/config/providerModels.js";
 import { getApiKeys } from "@/lib/localDb";
 import { resolveProviderId } from "@/shared/constants/providers.js";
@@ -40,11 +42,20 @@ function createSilentWavFile() {
   return new Blob([buffer], { type: "audio/wav" });
 }
 
-export async function getInternalHeaders() {
+export async function getInternalHeaders(model, kind = "llm") {
   let apiKey = null;
   try {
     const keys = await getApiKeys();
-    apiKey = keys.find((k) => k.isActive !== false)?.key || null;
+    const active = keys.filter(k => k.isActive !== false && k.key);
+    const unrestricted = active.find(k => !k.access?.restricted);
+    if (unrestricted) apiKey = unrestricted.key;
+    else if (model) {
+      for (const k of active) {
+        if (await isRestrictedKeyModelAllowed({ allow: k.access?.allow || [] }, model, kind)) { apiKey = k.key; break; }
+      }
+      // Retain a restricted key when none qualify so the gateway denies the request.
+      if (!apiKey) apiKey = active[0]?.key || null;
+    } else apiKey = active[0]?.key || null;
   } catch {}
 
   const headers = { "Content-Type": "application/json" };
@@ -54,7 +65,7 @@ export async function getInternalHeaders() {
 }
 
 export async function pingModelByKind(model, kind, baseUrl = `http://127.0.0.1:${process.env.PORT || UPDATER_CONFIG.appPort}`, maxOutputTokens = 1024) {
-  const headers = await getInternalHeaders();
+  const headers = await getInternalHeaders(kind === "llm" ? stripModelContextMarker(model).model : model, kind);
   const start = Date.now();
 
   if (kind === "embedding") {

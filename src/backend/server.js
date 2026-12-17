@@ -281,6 +281,12 @@ app.get("/health", (req, res) => {
   res.json({ status: "ok", uptime: process.uptime(), pid: process.pid });
 });
 
+// Install database-backed model metadata in the separate inference process.
+const { installCatalogSource } = await import("open-sse/providers/catalogOverride.js");
+const { installCustomCapsSource } = await import("open-sse/providers/customCapsOverride.js");
+await installCatalogSource();
+await installCustomCapsSource();
+
 // Start server
 const server = app.listen(BACKEND_PORT, BACKEND_HOST, () => {
   console.log(`[backend] SSE proxy server listening on ${BACKEND_HOST}:${BACKEND_PORT}`);

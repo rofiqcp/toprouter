@@ -129,7 +129,7 @@ async function executeSingleSttTarget({ provider, model, formData, request, isCo
   let lastStatus = null;
 
   while (true) {
-    let credentials = await getProviderCredentials(provider, excludeConnectionIds, model);
+    let credentials = (provider === "xai" ? await getProviderCredentials(provider, excludeConnectionIds, model, { authType: "apikey" }) : await getProviderCredentials(provider, excludeConnectionIds, model));
 
     if (!credentials || credentials.allRateLimited) {
       if (credentials?.allRateLimited) {
@@ -157,7 +157,7 @@ async function executeSingleSttTarget({ provider, model, formData, request, isCo
     try {
       const isCodex = provider === "codex";
       if (isCodex) credentials = await checkAndRefreshToken(provider, credentials);
-      const proxyOptions = isCodex
+      const proxyOptions = (isCodex || provider === "xai")
         ? await resolveConnectionProxyConfig(credentials._connection?.providerSpecificData || credentials.providerSpecificData)
         : undefined;
       const args = {
@@ -185,7 +185,7 @@ async function executeSingleSttTarget({ provider, model, formData, request, isCo
     if (request.signal.aborted) {
       return { ok: false, status: 504, error: "Transcription cancelled", response: errorResponse(504, "Transcription cancelled") };
     }
-    if (provider === "codex" && [400, 413, 504].includes(result.status)) {
+    if ((provider === "codex" && [400, 413, 504].includes(result.status)) || (provider === "xai" && [400, 413, 415, 422, 504].includes(result.status))) {
       return { ok: false, status: result.status, error: result.error, response: result.response || errorResponse(result.status, result.error) };
     }
 

@@ -152,6 +152,16 @@ export function build(catalog, entries) {
     if (Object.keys(delta).length) (providers[provider] || (providers[provider] = {}))[model] = delta;
   }
 
+  // Live MiniMax IDs also need the limits reported by their own gateway.
+  const registered = new Set(entries.filter(e => e.provider === "minimax").map(e => baseId(e.model)));
+  for (const [id, entry] of Object.entries(byProvider.minimax || {})) {
+    if (registered.has(id)) continue;
+    const { context, output } = entry?.limit || {};
+    const limits = {};
+    if (Number.isFinite(context) && context > 0) limits.contextWindow = context;
+    if (Number.isFinite(output) && output > 0) limits.maxOutput = output;
+    if (Object.keys(limits).length) (providers.minimax ||= {})[id] = limits;
+  }
   return { models, providers };
 }
 
