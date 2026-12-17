@@ -1,5 +1,7 @@
 # open-sse
 
+Read and follow `../TOPROUTER_CORE.md` before modifying the engine or integrating upstream changes. Preserve the TopRouter feature contract while adopting supported upstream improvements.
+
 Provider-agnostic SSE engine: one OpenAI-style request → any provider (LLM chat, image, embedding, tts, stt, search), streamed back in the client's format.
 
 ## Request lifecycle (chat)
