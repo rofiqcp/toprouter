@@ -51,6 +51,11 @@ source/*
 .cursor/*
 docs/*
 !docs/ARCHITECTURE.md
+!docs/README.md
+!docs/reports/
+!docs/upstream-sync/
+benchmark/*/
+docs/reports/**/evidence/
 test/*
 open-sse/test/*
 RM.vn.md

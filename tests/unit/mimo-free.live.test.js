@@ -3,9 +3,14 @@
  * Root cause: upstream gates on Chrome-like User-Agent. Without UA → 403 "Illegal access".
  * Hits real endpoints — no mocks. Free provider, safe to call.
  */
-import { describe, it, expect } from "vitest";
+import { describe as baseDescribe, it, expect } from "vitest";
 import { proxyAwareFetch } from "../../open-sse/utils/proxyFetch.js";
 import { __test__ } from "../../open-sse/executors/mimo-free.js";
+
+// Live network test against a third-party service: run it explicitly with
+// LIVE_TESTS=1 so the default suite stays deterministic offline and behind
+// anti-bot pages.
+const describe = baseDescribe.skipIf(!process.env.LIVE_TESTS);
 
 const { BOOTSTRAP_URL, CHAT_URL, generateFingerprint, MIMO_SYSTEM_MARKER } = __test__;
 

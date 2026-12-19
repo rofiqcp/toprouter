@@ -35,6 +35,11 @@ export default defineConfig({
     exclude: ["**/node_modules/**", "**/.claude/**", "**/dist/**", "**/referensi/**"],
     // Allow many it.concurrent cases (real provider smoke runs ~50 providers in parallel)
     maxConcurrency: 60,
+    // The suite runs on dozens of workers sharing one PostgreSQL test database,
+    // so imports and DB setup can pass the 5 s default under load even though
+    // the same tests pass on their own.
+    testTimeout: 30000,
+    hookTimeout: 60000,
     // TopRouter's Antigravity account-protection gate must be open for executor
     // tests; production keeps it behind ALLOW_UNOFFICIAL_ANTIGRAVITY_PROXY.
     env: { ALLOW_UNOFFICIAL_ANTIGRAVITY_PROXY: "true", POSTGRES_ENABLED: "true", DATABASE_URL: testDatabaseUrl },

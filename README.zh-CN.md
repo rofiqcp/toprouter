@@ -21,6 +21,31 @@
 
 ---
 
+
+## 🆚 TopRouter 与 9Router
+
+TopRouter 是 [9Router](https://github.com/decolua/9router) 的分支，持续跟进上游版本（当前基线：9Router **v0.6.3**），并在其上增加面向生产环境的功能：
+
+- **PostgreSQL 原生存储**（上游使用 SQLite）：增量迁移、连接池、凭据保险库，可选 Redis 缓存。
+- **分离运行时**：控制台/网关、管理 API、推理 SSE 后端、模型任务 Worker 相互隔离，流式请求不会阻塞控制台。
+- **模型管理**：按 Provider 以及全局 *All Models* 目录的 Import All / Test All / Delete All，真实推理测试，自定义模型、别名、能力、思考级别、Token 上限覆盖和价格。
+- **路由**：嵌套 Combo、请求级模型/账号故障转移、智能路由。
+- **Benchmark 与可观测性**：快速诊断、学术/编码/稳定性基准，请求追踪、实时 pending、按 Key/Provider/模型统计。
+- **API Key 与安全**：模型白名单、Key 策略与轮换、仅存哈希、更严格的 SSRF 防护。
+
+从源码运行（需要 Node.js `>= 20.18.1` 和 PostgreSQL）：
+
+```bash
+git clone https://github.com/rofiqcp/toprouter.git
+cd toprouter
+cp .env.example .env      # 设置 DATABASE_URL、JWT_SECRET、INITIAL_PASSWORD
+npm install && npm run build && npm run start   # http://localhost:20128
+```
+
+完整且最新的说明见英文 [README.md](./README.md)；功能契约见 [TOPROUTER_CORE.md](./TOPROUTER_CORE.md)。以下内容继承自 9Router 中文文档，其中涉及 SQLite、`npm install -g 9router` 与 Docker 镜像的部分不适用于 TopRouter。
+
+---
+
 ## 🤔 为什么选择 9Router？
 
 **告别浪费金钱、tokens 和触碰限制的困扰：**

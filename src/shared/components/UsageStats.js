@@ -63,6 +63,18 @@ function UsageChartSkeleton() {
   );
 }
 
+function BreakdownChartSkeleton() {
+  return (
+    <Card className="flex min-w-0 flex-col gap-3 p-3 sm:p-4">
+      <div className="flex items-center justify-between gap-2">
+        <Skeleton className="h-4 w-24" />
+        <Skeleton className="h-7 w-24 rounded-full" />
+      </div>
+      <ChartBarsSkeleton height="h-[180px]" bars={7} />
+    </Card>
+  );
+}
+
 function OverviewCardsSkeleton() {
   return (
     <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 sm:gap-4">
@@ -152,11 +164,21 @@ const UsageChart = dynamic(() => import("@/app/(dashboard)/dashboard/usage/compo
   ssr: false,
   loading: () => <UsageChartSkeleton />,
 });
+const ProviderBarChart = dynamic(() => import("@/app/(dashboard)/dashboard/usage/components/ProviderBarChart"), {
+  ssr: false,
+  loading: () => <BreakdownChartSkeleton />,
+});
+const TopModelsChart = dynamic(() => import("@/app/(dashboard)/dashboard/usage/components/TopModelsChart"), {
+  ssr: false,
+  loading: () => <BreakdownChartSkeleton />,
+});
 
 const OverviewCards = memo(OverviewCardsBase);
 const UsageTable = memo(UsageTableBase);
 const MemoProviderTopology = memo(ProviderTopology);
 const MemoUsageChart = memo(UsageChart);
+const MemoProviderBarChart = memo(ProviderBarChart);
+const MemoTopModelsChart = memo(TopModelsChart);
 
 function timeAgo(timestamp) {
   const diff = Math.floor((Date.now() - new Date(timestamp)) / 1000);
@@ -709,6 +731,14 @@ export default function UsageStats({ period: periodProp, setPeriod: setPeriodPro
 
       {/* Token / Cost chart - sync period */}
       {loading ? spinner : <MemoUsageChart period={period} refreshKey={refreshVersion} />}
+
+      {/* Provider and model breakdown charts */}
+      {!loading && (stats.byProvider || stats.byModel) && (
+        <div className="grid min-w-0 grid-cols-1 gap-2 lg:grid-cols-2">
+          <MemoProviderBarChart byProvider={stats.byProvider} />
+          <MemoTopModelsChart byModel={stats.byModel} />
+        </div>
+      )}
 
       {/* Table with dropdown selector */}
       <div className="flex flex-col gap-3">

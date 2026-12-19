@@ -7,15 +7,11 @@
   
   **Connect All AI Code Tools (Claude Code, Cursor, Antigravity, Copilot, Codex, Gemini, OpenCode, Cline, OpenClaw...) to 40+ AI Providers & 100+ Models.**
   
-  [![npm](https://img.shields.io/npm/v/toprouter.svg)](https://www.npmjs.com/package/toprouter)
-  [![Downloads](https://img.shields.io/npm/dm/toprouter.svg)](https://www.npmjs.com/package/toprouter)
-  [![Docker Pulls](https://img.shields.io/docker/pulls/decolua/toprouter.svg?logo=docker&label=Docker%20pulls)](https://hub.docker.com/r/decolua/toprouter)
-  [![GHCR](https://img.shields.io/badge/GHCR-decolua%2Ftoprouter-blue?logo=github)](https://github.com/decolua/toprouter/pkgs/container/toprouter)
-  [![License](https://img.shields.io/npm/l/toprouter.svg)](https://github.com/decolua/toprouter/blob/main/LICENSE)
+  [![License](https://img.shields.io/github/license/rofiqcp/toprouter.svg)](https://github.com/rofiqcp/toprouter/blob/main/LICENSE)
+  [![Upstream](https://img.shields.io/badge/upstream-9Router%20v0.6.3-blue)](https://github.com/decolua/9router)
+  [![Database](https://img.shields.io/badge/database-PostgreSQL-336791)](#-toprouter-vs-9router)
 
-  <a href="https://trendshift.io/repositories/22628" target="_blank"><img src="https://trendshift.io/api/badge/repositories/22628" alt="decolua%2Ftoprouter | Trendshift" style="width: 250px; height: 55px;" width="250" height="55"/></a>
-  
-  [🚀 Quick Start](#-quick-start) • [💡 Features](#-key-features) • [📖 Setup](#-setup-guide) • [🌐 Website](https://toprouter.com)
+  [🚀 Quick Start](#-quick-start) • [💡 Features](#-key-features) • [🆚 vs 9Router](#-toprouter-vs-9router) • [📖 Setup](#-setup-guide) • [🐙 GitHub](https://github.com/rofiqcp/toprouter)
 
   [🇻🇳 Tiếng Việt](./i18n/README.vi.md) • [🇨🇳 中文](./i18n/README.zh-CN.md) • [🇯🇵 日本語](./i18n/README.ja-JP.md)
 </div>
@@ -39,6 +35,26 @@
 - ✅ **Auto fallback** - Subscription → Cheap → Free, zero downtime
 - ✅ **Multi-account** - Round-robin between accounts per provider
 - ✅ **Universal** - Works with Claude Code, Codex, Cursor, Cline, any CLI tool
+
+---
+
+## 🆚 TopRouter vs 9Router
+
+TopRouter is a fork of [9Router](https://github.com/decolua/9router) that keeps following upstream releases and adds its own production-oriented features. Upstream providers, translators, RTK Token Saver, combos and dashboard changes are tracked; the table lists what TopRouter keeps or adds on top.
+
+| Area | TopRouter |
+|---|---|
+| Storage | **PostgreSQL native** (upstream 9Router uses SQLite): incremental migrations, pooling, credential vault; Redis is optional for cache/coordination |
+| Process layout | **Split runtime**: dashboard/gateway, admin API, inference SSE backend and a model-job worker, so streaming never blocks the dashboard |
+| Model management | **Import All / Test All / Delete All** per provider and in a global **All Models** catalog, with real inference tests, custom models, aliases, capabilities, thinking levels, token-limit overrides and pricing |
+| Routing | Nested combos, request-scoped model/account fallback, smart routing, sticky/rotation strategies, health and cooldown |
+| Benchmark | Quick diagnostics, academic/coding/stability and native-protocol benchmarks with leaderboard and history |
+| Observability | Request group/attempt traces, live pending requests, per-key/provider/model statistics, quota tracker, auto-ping |
+| API keys & security | Model allow-lists, key policy and rotation, hash-only key storage, expiry/quota, stricter SSRF guard, OAuth reconnect safeguards |
+| OpenCode | Dynamic free-model catalog with stale detection and inference checks |
+| Client identity | Client fingerprints are not spoofed (upstream's Claude TLS client emulation is intentionally not adopted) |
+
+**Upstream sync.** The current baseline is 9Router **v0.6.3** (`44e0aa4f`, 2026-12-15), integrated on 2026-12-19. The feature contract that must survive every upstream sync is [`TOPROUTER_CORE.md`](./TOPROUTER_CORE.md); the file-level result of the last sync is in [`TOPROUTER_UPSTREAM_SYNC_v0.6.3_20261219.md`](./TOPROUTER_UPSTREAM_SYNC_v0.6.3_20261219.md), and the full diff against upstream is in [`docs/upstream-sync/`](./docs/upstream-sync/).
 
 ---
 
@@ -72,14 +88,18 @@ Result: Never stop coding, minimal cost + 20-40% token savings via RTK
 
 ## ⚡ Quick Start
 
-**1. Install globally:**
+**1. Prerequisites:** Node.js `>= 20.18.1` and a PostgreSQL database (Redis is optional).
 
 ```bash
-npm install -g toprouter
-toprouter
+git clone https://github.com/rofiqcp/toprouter.git
+cd toprouter
+cp .env.example .env      # set DATABASE_URL, JWT_SECRET, INITIAL_PASSWORD
+npm install
+npm run build
+npm run start             # http://localhost:20128
 ```
 
-🎉 Dashboard opens at `http://localhost:20128`
+🎉 Dashboard opens at `http://localhost:20128/dashboard`
 
 **2. Connect a FREE provider (no signup needed):**
 
@@ -96,21 +116,10 @@ Claude Code/Codex/OpenClaw/Cursor/Cline Settings:
 
 **That's it!** Start coding with FREE AI models.
 
-**Alternative: run from source (this repository):**
-
-This repository package is private (`toprouter-app`), so source/Docker execution is the expected local development path.
+**Development mode:**
 
 ```bash
-cp .env.example .env
-npm install
 PORT=20128 NEXT_PUBLIC_BASE_URL=http://localhost:20128 npm run dev
-```
-
-Production mode:
-
-```bash
-npm run build
-PORT=20128 HOSTNAME=0.0.0.0 NEXT_PUBLIC_BASE_URL=http://localhost:20128 npm run start
 ```
 
 Default URLs:
@@ -121,60 +130,7 @@ Default URLs:
 
 ## Video Guides
 
-<div align="center">
-
-<table>
-  <tr>
-    <td align="center" width="320">
-      <a href="https://www.youtube.com/watch?v=raEyZPg5xE0">
-        <img src="https://img.youtube.com/vi/raEyZPg5xE0/maxresdefault.jpg" alt="TopRouter Setup Tutorial" width="300"/>
-      </a><br/>
-      <b>🇺🇸 English</b><br/>
-      <sub>TopRouter + Claude Code FREE Setup<br/>by <a href="https://www.youtube.com/@BuildAIWithHamid">Build AI With Hamid</a></sub>
-    </td>
-    <td align="center" width="320">
-      <a href="https://www.youtube.com/watch?v=X69n5Lm06Yw">
-        <img src="https://img.youtube.com/vi/X69n5Lm06Yw/maxresdefault.jpg" alt="Tiết kiệm chi phí LLM với TopRouter" width="300"/>
-      </a><br/>
-      <b>🇻🇳 Tiếng Việt</b><br/>
-      <sub>Tiết kiệm chi phí LLM cho OpenClaw với TopRouter<br/>by <a href="https://www.youtube.com/c/M%C3%ACAIblog">Mì AI</a></sub>
-    </td>
-    <td align="center" width="320">
-      <a href="https://www.youtube.com/watch?v=o3qYCyjrFYg">
-        <img src="https://img.youtube.com/vi/o3qYCyjrFYg/maxresdefault.jpg" alt="Claude Code FREE Forever" width="300"/>
-      </a><br/>
-      <b>🇺🇸 English</b><br/>
-      <sub>Claude Code FREE Forever — Unlimited Models<br/>by <a href="https://www.youtube.com/@BuildAIWithHamid">Build AI With Hamid</a></sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="320">
-      <a href="https://www.youtube.com/watch?v=Ttpc26m39Dw">
-        <img src="https://img.youtube.com/vi/Ttpc26m39Dw/maxresdefault.jpg" alt="Claude CLI Free Setup" width="300"/>
-      </a><br/>
-      <b>🇺🇸 English</b><br/>
-      <sub>Claude CLI Free Setup with TopRouter 🚀<br/>by <a href="https://www.youtube.com/@CodeVerseSoban">CodeVerse Soban</a></sub>
-    </td>
-    <td align="center" width="320">
-      <a href="https://www.youtube.com/watch?v=G-5A_D5Pm6Y">
-        <img src="https://img.youtube.com/vi/G-5A_D5Pm6Y/maxresdefault.jpg" alt="Cài đặt OpenClaw Free A-Z" width="300"/>
-      </a><br/>
-      <b>🇻🇳 Tiếng Việt</b><br/>
-      <sub>Cài Đặt OpenClaw Free Từ A-Z + TopRouter<br/>by <a href="https://www.youtube.com/@maigia">Mai Gia</a></sub>
-    </td>
-    <td align="center" width="320">
-      <a href="https://www.youtube.com/watch?v=JXmg8_gccgE">
-        <img src="https://img.youtube.com/vi/JXmg8_gccgE/maxresdefault.jpg" alt="FREE OpenClaw with Claude Opus" width="300"/>
-      </a><br/>
-      <b>🇺🇸 English</b><br/>
-      <sub>FREE OpenClaw + Claude Opus 4.6<br/>by <a href="https://www.youtube.com/@BuildAIWithHamid">Build AI With Hamid</a></sub>
-    </td>
-  </tr>
-</table>
-
-</div>
-
-> 🎬 **Made a video about TopRouter?** Submit a [Pull Request](https://github.com/decolua/toprouter/pulls) adding your video to this section — we'll merge it!
+Community tutorials about the upstream project (9Router) mostly apply to TopRouter's provider and CLI setup; see the [9Router README](https://github.com/decolua/9router#video-guides) for the list.
 
 ---
 
@@ -1091,76 +1047,52 @@ Model: cc/claude-opus-4-7
 
 ```bash
 # Clone and install
-git clone https://github.com/decolua/toprouter.git
+git clone https://github.com/rofiqcp/toprouter.git
 cd toprouter
 npm install
-npm run build
 
-# Configure
+# Configure (or put these in .env)
+export DATABASE_URL="postgresql://user:pass@127.0.0.1:5432/toprouter"
 export JWT_SECRET="your-secure-secret-change-this"
 export INITIAL_PASSWORD="your-password"
-export DATA_DIR="/var/lib/toprouter"
-export PORT="20128"
-export HOSTNAME="0.0.0.0"
-export NODE_ENV="production"
-export NEXT_PUBLIC_BASE_URL="http://localhost:20128"
-export NEXT_PUBLIC_CLOUD_URL="https://toprouter.com"
 export API_KEY_SECRET="endpoint-proxy-api-key-secret"
 export MACHINE_ID_SALT="endpoint-proxy-salt"
+export NODE_ENV="production"
+export PORT="20128"
+export HOSTNAME="0.0.0.0"
+export NEXT_PUBLIC_BASE_URL="http://localhost:20128"
 
-# Start
+# Build and start
+npm run build
 npm run start
+```
 
-# Or use PM2
+Production layout with PM2: `ecosystem.config.cjs` is the reference configuration. It runs the dashboard/gateway on `20128`, the admin API on an internal port (`TOPROUTER_ADMIN_PORT`, default `3031`), the inference SSE backend on `3030`, and the `toprouter-model-worker` job worker. The file contains absolute paths for the reference server; adjust `cwd` and the Node path before using it.
+
+```bash
 npm install -g pm2
-pm2 start npm --name toprouter -- start
+pm2 start ecosystem.config.cjs
 pm2 save
 pm2 startup
 ```
 
+An example Nginx reverse proxy is in [`nginx/`](./nginx/) (`toprouter.conf` for high concurrency, `toprouter-simple.conf` for a minimal setup).
+
 ### Docker
 
-Published images (multi-platform `linux/amd64` + `linux/arm64`):
-- Docker Hub: [`decolua/toprouter`](https://hub.docker.com/r/decolua/toprouter)
-- GHCR: [`ghcr.io/decolua/toprouter`](https://github.com/decolua/toprouter/pkgs/container/toprouter)
-
-**Quick start (use published image):**
+There is no published TopRouter image. Build from source with the root `Dockerfile` and point the container at a PostgreSQL database:
 
 ```bash
-docker run -d \
-  --name toprouter \
-  -p 20128:20128 \
-  -v "$HOME/.toprouter:/app/data" \
-  -e DATA_DIR=/app/data \
-  decolua/toprouter:latest
-```
-
-→ Open http://localhost:20128
-
-**Build from source (dev):**
-
-```bash
-git clone https://github.com/decolua/toprouter.git
-cd toprouter/app
+git clone https://github.com/rofiqcp/toprouter.git
+cd toprouter
 docker build -t toprouter .
 docker run -d --name toprouter -p 20128:20128 \
+  -e DATABASE_URL="postgresql://user:pass@host:5432/toprouter" \
+  -e JWT_SECRET="change-me" -e INITIAL_PASSWORD="change-me" \
   -v "$HOME/.toprouter:/app/data" -e DATA_DIR=/app/data toprouter
 ```
 
-**Container defaults:**
-- `PORT=20128`
-- `HOSTNAME=0.0.0.0`
-
-**Useful commands:**
-
-```bash
-docker logs -f toprouter
-docker restart toprouter
-docker stop toprouter && docker rm toprouter
-docker pull decolua/toprouter:latest   # update to latest
-```
-
-**Data persistence:** `$HOME/.toprouter/db/data.sqlite` on host ↔ `/app/data/db/data.sqlite` in container.
+> `DOCKER.md` and `docker-compose.yml` are inherited from 9Router and still describe the upstream image and SQLite storage. They have not been adapted to TopRouter's PostgreSQL runtime yet; use the commands above instead.
 
 ### Environment Variables
 
@@ -1168,14 +1100,18 @@ docker pull decolua/toprouter:latest   # update to latest
 |----------|---------|-------------|
 | `JWT_SECRET` | Auto-generated (`~/.toprouter/jwt-secret`) | JWT signing secret for dashboard auth cookie (override to share across instances) |
 | `INITIAL_PASSWORD` | `123456` | First login password when no saved hash exists |
-| `DATA_DIR` | `~/.toprouter` | Main app data location (SQLite at `$DATA_DIR/db/data.sqlite`) |
+| `DATABASE_URL` | none (required) | PostgreSQL connection string; the app refuses to start without it |
+| `POSTGRES_ENABLED` | see `.env.example` | PostgreSQL toggle used by the pool settings (`PG_MAX_CONNECTIONS`, `PG_IDLE_TIMEOUT_MS`, `PG_CONNECTION_TIMEOUT_MS`, `PG_QUERY_TIMEOUT_MS`, `PG_STATEMENT_TIMEOUT_MS`) |
+| `REDIS_URL` | empty | Optional Redis for cache and coordination (`REDIS_HOST`, `REDIS_PORT`, `REDIS_PASSWORD`, `REDIS_DB` as alternatives) |
+| `TOPROUTER_ADMIN_PORT` | `3031` | Internal admin API port when the split runtime is used |
+| `DATA_DIR` | `~/.toprouter` | Local files (JWT secret, request logs, runtime files). Application state lives in PostgreSQL |
 | `PORT` | framework default | Service port (`20128` in examples) |
 | `HOSTNAME` | framework default | Bind host (Docker defaults to `0.0.0.0`) |
 | `NODE_ENV` | runtime default | Set `production` for deploy |
 | `BASE_URL` | `http://localhost:20128` | Server-side internal base URL used by cloud sync jobs |
-| `CLOUD_URL` | `https://toprouter.com` | Server-side cloud sync endpoint base URL |
+| `CLOUD_URL` | empty | Server-side cloud sync endpoint base URL (cloud sync is disabled unless set) |
 | `NEXT_PUBLIC_BASE_URL` | `http://localhost:3000` | Backward-compatible/public base URL (prefer `BASE_URL` for server runtime) |
-| `NEXT_PUBLIC_CLOUD_URL` | `https://toprouter.com` | Backward-compatible/public cloud URL (prefer `CLOUD_URL` for server runtime) |
+| `NEXT_PUBLIC_CLOUD_URL` | empty | Backward-compatible/public cloud URL (prefer `CLOUD_URL` for server runtime) |
 | `API_KEY_SECRET` | `endpoint-proxy-api-key-secret` | HMAC secret for generated API keys |
 | `MACHINE_ID_SALT` | `endpoint-proxy-salt` | Salt for stable machine ID hashing |
 | `ENABLE_REQUEST_LOGS` | `false` | Enables request/response logs under `logs/` |
@@ -1191,8 +1127,8 @@ Notes:
 
 ### Runtime Files and Storage
 
-- Main app state: `${DATA_DIR}/db/data.sqlite` (SQLite — providers, combos, aliases, keys, settings, usage history)
-- Auto backups: `${DATA_DIR}/db/backups/`
+- Main app state: PostgreSQL (`DATABASE_URL`) — providers, combos, aliases, API keys, settings, model catalog, benchmark and usage history. Schema is managed by incremental migrations in `src/lib/db/migrations/`.
+- Back up the database with `pg_dump` before upgrades; use a separate database ending in `_test` for the test suite.
 - Optional request/translator logs: `<repo>/logs/...` when `ENABLE_REQUEST_LOGS=true`
 - Both `${DATA_DIR}` and `~/.toprouter` resolve to the same location in a Docker container — the symlink `/root/.toprouter -> /app/data` is created at build time.
 
@@ -1304,7 +1240,7 @@ Notes:
 - **Runtime**: Node.js 20+
 - **Framework**: Next.js 16
 - **UI**: React 19 + Tailwind CSS 4
-- **Database**: SQLite (better-sqlite3 / node:sqlite / sql.js fallback)
+- **Database**: PostgreSQL (pooled `pg`, incremental migrations); optional Redis cache
 - **Streaming**: Server-Sent Events (SSE)
 - **Auth**: OAuth 2.0 (PKCE) + JWT + API Keys
 
@@ -1339,29 +1275,40 @@ Authorization: Bearer your-api-key
 
 ## 📧 Support
 
-- **Website**: [toprouter.com](https://toprouter.com)
-- **GitHub**: [github.com/decolua/toprouter](https://github.com/decolua/toprouter)
-- **Issues**: [github.com/decolua/toprouter/issues](https://github.com/decolua/toprouter/issues)
+- **GitHub**: [github.com/rofiqcp/toprouter](https://github.com/rofiqcp/toprouter)
+- **Issues**: [github.com/rofiqcp/toprouter/issues](https://github.com/rofiqcp/toprouter/issues)
+- **Upstream**: [github.com/decolua/9router](https://github.com/decolua/9router)
+
+---
+
+## 🗂️ Repository Layout & Documentation
+
+| Path | Purpose |
+|---|---|
+| `src/` | Next.js dashboard, admin/compat APIs, backend (`src/backend/`), PostgreSQL layer (`src/lib/db/`) |
+| `open-sse/` | Provider-agnostic routing, translation and executor engine |
+| `cli/` | Launcher package |
+| `scripts/` | Build helpers, model worker, OpenCode bridge; `scripts/media-clients/` holds standalone image-API clients |
+| `tests/` | Vitest suite (separate `package.json`, dedicated `_test` PostgreSQL database) |
+| `nginx/`, `ecosystem.config.cjs` | Reference reverse-proxy and PM2 configuration |
+| `TOPROUTER_CORE.md` | Feature contract and upstream-sync rules (read before any sync or code change) |
+| `TOPROUTER_UPSTREAM_SYNC_v0.6.3_*` | Report and file matrix of the latest 9Router sync |
+| `docs/` | Architecture, upstream-sync diffs and historical reports; see [`docs/README.md`](./docs/README.md) |
+| `gitbook/`, `i18n/` | Upstream documentation and translated READMEs |
 
 ---
 
 ## 👥 Contributors
 
-Thanks to all contributors who helped make TopRouter better!
-
-[![Contributors](https://contrib.rocks/image?repo=decolua/toprouter&max=150&columns=15&anon=1&v=20260309)](https://github.com/decolua/toprouter/graphs/contributors)
+TopRouter builds on the work of the [9Router contributors](https://github.com/decolua/9router/graphs/contributors). Thank you!
 
 ---
 
-## 📊 Star Chart
+## 🔀 Related Projects
 
-[![Star Chart](https://starchart.cc/decolua/toprouter.svg?variant=adaptive)](https://starchart.cc/decolua/toprouter)
+**[9Router](https://github.com/decolua/9router)** — the upstream project TopRouter is forked from and keeps in sync with.
 
-
-
-## 🔀 Forks
-
-**[OmniRoute](https://github.com/diegosouzapw/OmniRoute)** — A full-featured TypeScript fork of TopRouter. Adds 36+ providers, 4-tier auto-fallback, multi-modal APIs (images, embeddings, audio, TTS), circuit breaker, semantic cache, LLM evaluations, and a polished dashboard. 368+ unit tests. Available via npm and Docker.
+**[OmniRoute](https://github.com/diegosouzapw/OmniRoute)** — A full-featured TypeScript fork of 9Router. Adds 36+ providers, 4-tier auto-fallback, multi-modal APIs (images, embeddings, audio, TTS), circuit breaker, semantic cache, LLM evaluations, and a polished dashboard.
 
 ---
 
@@ -1369,6 +1316,7 @@ Thanks to all contributors who helped make TopRouter better!
 
 Built on the shoulders of giants:
 
+- **[9Router](https://github.com/decolua/9router)** by **[@decolua](https://github.com/decolua)** — the upstream project TopRouter is forked from.
 - **[CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI)** — original Go implementation that inspired this JavaScript port.
 - **[RTK](https://github.com/rtk-ai/rtk)** ![Stars](https://img.shields.io/github/stars/rtk-ai/rtk?style=flat&color=yellow) — Rust token-saver. TopRouter ports its compression pipeline to JS → **−20-40% input tokens** on every request.
 - **[Caveman](https://github.com/JuliusBrussee/caveman)** ![Stars](https://img.shields.io/github/stars/JuliusBrussee/caveman?style=flat&color=yellow) by **[@JuliusBrussee](https://github.com/JuliusBrussee)** — viral *"why use many token when few token do trick"*. TopRouter adapts its prompt → **−65% output tokens**.
