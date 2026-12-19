@@ -193,7 +193,7 @@ app.post("/v1/api/chat", wrapHandler(handleChat, true));
 
 // v1 root — health check
 app.all("/v1", (req, res) => {
-  res.json({ status: "ok", service: "toprouter-backend", version: process.env.APP_VERSION || "0.5.123" });
+  res.json({ status: "ok", service: "toprouter-backend", version: process.env.APP_VERSION || "0.6.3" });
 });
 
 // ═══════════════════════════════════════

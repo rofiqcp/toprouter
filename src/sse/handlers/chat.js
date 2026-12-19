@@ -21,6 +21,7 @@ import { DEFAULT_HEADROOM_URL } from "@/lib/headroom/detect";
 import { getTransform as getPxpipeTransform } from "@/lib/pxpipe/loader.js";
 import { appendPxpipeEvent } from "@/lib/pxpipe/events.js";
 import { errorResponse, unavailableResponse } from "open-sse/utils/error.js";
+import { classifyClaudeError } from "open-sse/utils/claudeCloaking.js";
 import { handleComboChat, handleFusionChat } from "open-sse/services/combo.js";
 import { handleBypassRequest } from "open-sse/utils/bypassHandler.js";
 import { HTTP_STATUS } from "open-sse/config/runtimeConfig.js";
@@ -34,6 +35,19 @@ import { saveRequestDetail } from "@/lib/usageDb.js";
 import { traceSnapshot } from "@/lib/observability/trace.js";
 import { createRetryBudget, beginAttempt, isBudgetExhausted, budgetResponse, recordOutcome } from "../services/intelligentRouting.js";
 import { withComboConcurrency } from "../services/comboConcurrency.js";
+import { detectClientTool } from "open-sse/utils/clientDetector.js";
+import { CLAUDE_COMPACT_HEADER, CLAUDE_COMPACT_TRIGGERS, isValidClaudeCompactModel } from "@/shared/constants/cliTools.js";
+
+function getClaudeCompactModel({ headers, endpoint }, body) {
+  const model = headers?.[CLAUDE_COMPACT_HEADER];
+  if (!model || !isValidClaudeCompactModel(model)) return null;
+  if (!/^\/(?:api\/)?v1\/(?:v1\/)?messages\/?$/.test(endpoint)) return null;
+  if (detectClientTool(headers, body) !== "claude") return null;
+  if (!CLAUDE_COMPACT_TRIGGERS.includes(headers["x-claude-code-compaction"])) return null;
+  const requestClass = headers["x-claude-code-request-class"];
+  if (requestClass && requestClass !== "compaction") return null;
+  return model.trim();
+}
 
 /**
  * Handle chat completion request
@@ -66,8 +80,16 @@ async function handleChatAdmitted(request, clientRawRequest = null) {
   // Claude Code marks a 1M-context request as `<model>[1m]`; the marker matches
   // no combo, alias or provider/model pair, so it must not reach resolution.
   // The capability travels in the anthropic-beta header, forwarded as-is.
-  const { model: modelStr, contextMarker } = stripModelContextMarker(body.model);
-  if (contextMarker) body.model = modelStr;
+  const { model: originalModel, contextMarker: originalMarker } = stripModelContextMarker(body.model);
+  if (originalMarker) body.model = originalModel;
+
+  const compactModel = getClaudeCompactModel(clientRawRequest, body);
+  // This per-client preference is private to the gateway, including on normal turns.
+  if (clientRawRequest.headers?.[CLAUDE_COMPACT_HEADER] !== undefined) {
+    const headers = { ...clientRawRequest.headers };
+    delete headers[CLAUDE_COMPACT_HEADER];
+    clientRawRequest = { ...clientRawRequest, headers };
+  }
 
   // Request summary is emitted as the unified "▶" line in chatCore (has fmt/thinking/account)
 
@@ -95,17 +117,30 @@ async function handleChatAdmitted(request, clientRawRequest = null) {
     }
   }
 
-  if (!modelStr) {
+  if (!originalModel) {
     log.warn("CHAT", "Missing model");
     return errorResponse(HTTP_STATUS.BAD_REQUEST, "Missing model");
   }
 
-  const policyError = await enforceKeyTarget(request, modelStr);
+  // TopRouter key policy (expiry/allowlist) and per-key model/provider access
+  // control: both targets must be authorized before bypass, combo expansion or
+  // credential lookup.
+  const policyError = await enforceKeyTarget(request, originalModel);
   if (policyError) return policyError;
-
-  // Per-key model/provider access control (upstream keyAccess feature).
-  const keyAccessDenied = await enforceKeyAccess(await getKeyAccessContext(request), modelStr);
+  const keyAccess = await getKeyAccessContext(request);
+  const keyAccessDenied = await enforceKeyAccess(keyAccess, originalModel);
   if (keyAccessDenied) return keyAccessDenied;
+
+  const { model: modelStr, contextMarker } = compactModel
+    ? stripModelContextMarker(compactModel)
+    : { model: originalModel, contextMarker: originalMarker };
+  if (modelStr !== originalModel) {
+    const compactPolicyError = await enforceKeyTarget(request, modelStr);
+    if (compactPolicyError) return compactPolicyError;
+    const compactDenied = await enforceKeyAccess(keyAccess, modelStr);
+    if (compactDenied) return compactDenied;
+    body.model = modelStr;
+  }
 
   // Bypass naming/warmup requests before combo rotation to avoid wasting rotation slots
   const userAgent = request?.headers?.get("user-agent") || "";
@@ -456,9 +491,17 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
     await recordAttemptOutcome(attemptStatus, Date.now()-requestStartedAt);
     if (attemptStatus===499 || request?.signal?.aborted) return result.response;
 
+    // A request-scoped Claude failure (model-level 429, entitlement refusal,
+    // transport error) belongs to this request. Rotating accounts or cooling
+    // the credential down would evict a healthy connection.
+    const claudeError = provider === "claude"
+      ? classifyClaudeError(result.status, result.error, result.response?.headers)
+      : null;
+    if (claudeError?.requestScoped) return result.response;
+
     // Antigravity 409/429: refresh live quota to get exact resetAt before locking
     let quotaResetMs = null;
-    let resetsAtMs = result.resetsAtMs;
+    let resetsAtMs = result.resetsAtMs || claudeError?.resetsAtMs;
     if (provider === "antigravity" && (result.status === 409 || result.status === 429)) {
       quotaResetMs = await handleAntigravityQuotaError(
         credentials.connectionId, result.status, model,

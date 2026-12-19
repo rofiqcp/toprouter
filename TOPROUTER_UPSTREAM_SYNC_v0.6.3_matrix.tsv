@@ -1,0 +1,440 @@
+path	upstream_change	state_before	resolution
+.env.example	M	DIVERGED	manual-merge(1 hunks)
+CHANGELOG.md	M	DIVERGED	manual-merge(1 hunks)
+README.md	M	DIVERGED	manual-merge(2 hunks)
+cli/package.json	M	DIVERGED	manual-merge(1 hunks)
+cli/src/cli/menus/cliTools.js	M	DIVERGED	auto-3way-merge
+docs/screenshots/api-keys-ux/key-editor-dark.png	A	MISSING	not-adopted(docs/screenshots gitignored)
+docs/screenshots/api-keys-ux/key-editor-narrow.png	A	MISSING	not-adopted(docs/screenshots gitignored)
+docs/screenshots/api-keys-ux/key-list-light.png	A	MISSING	not-adopted(docs/screenshots gitignored)
+gitbook/package.json	M	DIVERGED	auto-3way-merge
+next.config.mjs	M	DIVERGED	manual-merge(1 hunks)
+open-sse/config/appConstants.js	M	DIVERGED	auto-3way-merge
+open-sse/config/chatgpt.js	A	MISSING	adopted-upstream
+open-sse/config/errorConfig.js	M	ADOPTED	already-upstream
+open-sse/config/kiroConstants.js	M	ADOPTED	already-upstream
+open-sse/config/runtimeConfig.js	M	DIVERGED	manual-merge(1 hunks)
+open-sse/config/ttsModels.js	M	ADOPTED	already-upstream
+open-sse/executors/antigravity.js	M	DIVERGED	manual-merge(1 hunks)
+open-sse/executors/azure.js	M	ADOPTED	already-upstream
+open-sse/executors/base.js	M	DIVERGED	manual-merge(2 hunks)
+open-sse/executors/chatgpt-web/imageGenHttp.js	M	PENDING_CLEAN	adopted-upstream
+open-sse/executors/chatgpt.js	A	MISSING	adopted-upstream
+open-sse/executors/claude.js	A	MISSING	adopted-upstream
+open-sse/executors/codebuddy-cn.js	M	ADOPTED	already-upstream
+open-sse/executors/codex.js	M	ADOPTED	already-upstream
+open-sse/executors/cursor.js	M	PENDING_CLEAN	adopted-upstream
+open-sse/executors/default.js	M	PENDING_CLEAN	adopted-upstream
+open-sse/executors/google-ai-plan.js	A	MISSING	adopted-upstream
+open-sse/executors/index.js	M	DIVERGED	auto-3way-merge
+open-sse/executors/kimi.js	A	ADOPTED	already-upstream
+open-sse/executors/minimax-code.js	M	ADOPTED	already-upstream
+open-sse/executors/mistral.js	A	MISSING	adopted-upstream
+open-sse/executors/muse-web/session.js	M	ADOPTED	already-upstream
+open-sse/handlers/chatCore.js	M	DIVERGED	manual-merge(6 hunks)
+open-sse/handlers/chatCore/nonStreamingHandler.js	M	DIVERGED	manual-merge(1 hunks)
+open-sse/handlers/chatCore/requestDetail.js	M	DIVERGED	auto-3way-merge
+open-sse/handlers/chatCore/sseToJsonHandler.js	M	DIVERGED	manual-merge(1 hunks)
+open-sse/handlers/chatCore/streamingHandler.js	M	DIVERGED	manual-merge(2 hunks)
+open-sse/handlers/codexSttAudio.js	M	ADOPTED	already-upstream
+open-sse/handlers/fetch/index.js	M	ADOPTED	already-upstream
+open-sse/handlers/geminiLiveStt.js	M	ADOPTED	already-upstream
+open-sse/handlers/imageGenerationCore.js	M	ADOPTED	already-upstream
+open-sse/handlers/imageProviders/codex.js	M	ADOPTED	already-upstream
+open-sse/handlers/imageProviders/huggingface.js	M	ADOPTED	already-upstream
+open-sse/handlers/responsesHandler.js	M	ADOPTED	already-upstream
+open-sse/handlers/search/callers.js	M	ADOPTED	already-upstream
+open-sse/handlers/search/index.js	M	DIVERGED	manual-merge(2 hunks)
+open-sse/handlers/search/normalizers.js	M	ADOPTED	already-upstream
+open-sse/handlers/sttCore.js	M	DIVERGED	auto-3way-merge
+open-sse/handlers/ttsCore.js	M	ADOPTED	already-upstream
+open-sse/handlers/ttsProviders/index.js	M	ADOPTED	already-upstream
+open-sse/handlers/ttsProviders/openrouter.js	M	ADOPTED	already-upstream
+open-sse/handlers/ttsProviders/xai.js	A	ADOPTED	already-upstream
+open-sse/providers/azureDeployment.js	A	ADOPTED	already-upstream
+open-sse/providers/capabilities.js	M	DIVERGED	manual-merge(1 hunks)
+open-sse/providers/catalogOverride.js	M	DIVERGED	manual-merge(2 hunks)
+open-sse/providers/customCapsOverride.js	A	DIVERGED	manual-merge(1 hunks)
+open-sse/providers/pricing.js	M	DIVERGED	manual-merge(2 hunks)
+open-sse/providers/registry/antigravity.js	M	PENDING_CLEAN	adopted-upstream
+open-sse/providers/registry/chatgpt.js	A	MISSING	adopted-upstream
+open-sse/providers/registry/claude.js	M	PENDING_CLEAN	adopted-upstream
+open-sse/providers/registry/codex.js	M	PENDING_CLEAN	adopted-upstream
+open-sse/providers/registry/commandcode.js	M	DIVERGED	auto-3way-merge
+open-sse/providers/registry/cursor.js	M	PENDING_CLEAN	adopted-upstream
+open-sse/providers/registry/desearch.js	A	ADOPTED	already-upstream
+open-sse/providers/registry/firecrawl.js	M	ADOPTED	already-upstream
+open-sse/providers/registry/gemini.js	M	ADOPTED	already-upstream
+open-sse/providers/registry/glm-cn.js	M	ADOPTED	already-upstream
+open-sse/providers/registry/glm.js	M	ADOPTED	already-upstream
+open-sse/providers/registry/google-ai-plan.js	A	MISSING	adopted-upstream
+open-sse/providers/registry/huggingface.js	M	ADOPTED	already-upstream
+open-sse/providers/registry/index.js	M	DIVERGED	manual-merge(2 hunks)
+open-sse/providers/registry/minimax-cn.js	M	ADOPTED	already-upstream
+open-sse/providers/registry/minimax.js	M	ADOPTED	already-upstream
+open-sse/providers/registry/nvidia.js	M	ADOPTED	already-upstream
+open-sse/providers/registry/opencode-go.js	M	DIVERGED	auto-3way-merge
+open-sse/providers/registry/opencode-zen.js	M	DIVERGED	manual-merge(2 hunks)
+open-sse/providers/registry/opendesign-go.js	M	DIVERGED	auto-3way-merge
+open-sse/providers/registry/openrouter.js	M	ADOPTED	already-upstream
+open-sse/providers/registry/xai.js	M	ADOPTED	already-upstream
+open-sse/providers/shared.js	M	DIVERGED	auto-3way-merge
+open-sse/rtk/autodetect.js	M	ADOPTED	already-upstream
+open-sse/rtk/constants.js	M	ADOPTED	already-upstream
+open-sse/rtk/customPrompt.js	M	ADOPTED	already-upstream
+open-sse/rtk/filters/buildOutput.js	M	ADOPTED	already-upstream
+open-sse/rtk/filters/dedupLog.js	M	ADOPTED	already-upstream
+open-sse/rtk/filters/gitStatus.js	M	ADOPTED	already-upstream
+open-sse/rtk/filters/goTest.js	A	ADOPTED	already-upstream
+open-sse/rtk/filters/ls.js	M	ADOPTED	already-upstream
+open-sse/rtk/filters/pytest.js	A	ADOPTED	already-upstream
+open-sse/rtk/filters/tree.js	M	ADOPTED	already-upstream
+open-sse/rtk/index.js	M	ADOPTED	already-upstream
+open-sse/rtk/registry.js	M	ADOPTED	already-upstream
+open-sse/rtk/systemInject.js	M	PENDING_CLEAN	adopted-upstream
+open-sse/services/antigravity429Guard.js	A	MISSING	adopted-upstream
+open-sse/services/browserPool.js	M	ADOPTED	already-upstream
+open-sse/services/capacityAdapter.js	M	ADOPTED	already-upstream
+open-sse/services/claudeThinkingStore.js	A	MISSING	adopted-upstream
+open-sse/services/claudeTlsClient.js	A	MISSING	not-adopted(TR-13)
+open-sse/services/combo.js	M	DIVERGED	manual-merge(2 hunks)
+open-sse/services/desearch.js	A	ADOPTED	already-upstream
+open-sse/services/googleAiPlanAuth.js	A	MISSING	adopted-upstream
+open-sse/services/kimi.js	A	ADOPTED	already-upstream
+open-sse/services/kiroModels.js	M	ADOPTED	already-upstream
+open-sse/services/lazyRuntime.js	M	DIVERGED	auto-3way-merge
+open-sse/services/minimaxModels.js	A	ADOPTED	already-upstream
+open-sse/services/projectId.js	M	DIVERGED	manual-merge(1 hunks)
+open-sse/services/tokenRefresh.js	M	PENDING_CLEAN	adopted-upstream
+open-sse/services/tokenRefresh/providers.js	M	DIVERGED	auto-3way-merge
+open-sse/services/usage.js	M	DIVERGED	manual-merge(1 hunks)
+open-sse/services/usage/google-ai-plan.js	A	MISSING	adopted-upstream
+open-sse/services/usage/misc.js	M	ADOPTED	already-upstream
+open-sse/services/usage/opendesign.js	M	PENDING_CLEAN	adopted-upstream
+open-sse/shared/commandCodeHeaders.js	M	PENDING_CLEAN	adopted-upstream
+open-sse/shared/zedAuth.js	M	ADOPTED	already-upstream
+open-sse/transformer/streamToJsonConverter.js	M	ADOPTED	already-upstream
+open-sse/translator/concerns/paramSupport.js	M	DIVERGED	auto-3way-merge
+open-sse/translator/errors.js	A	ADOPTED	already-upstream
+open-sse/translator/formats/claude.js	M	DIVERGED	auto-3way-merge
+open-sse/translator/formats/gemini.js	M	DIVERGED	auto-3way-merge
+open-sse/translator/request/antigravity-to-openai.js	M	DIVERGED	auto-3way-merge
+open-sse/translator/request/openai-to-gemini.js	M	PENDING_CLEAN	adopted-upstream
+open-sse/translator/response/claude-to-openai.js	M	ADOPTED	already-upstream
+open-sse/utils/claudeCloaking.js	M	PENDING_CLEAN	adopted-upstream
+open-sse/utils/claudeSignature.js	M	PENDING_CLEAN	adopted-upstream
+open-sse/utils/codebuddyStream.js	A	ADOPTED	already-upstream
+open-sse/utils/codexToolSchema.js	M	ADOPTED	already-upstream
+open-sse/utils/cursorChecksum.js	M	PENDING_CLEAN	adopted-upstream
+open-sse/utils/cursorSession.js	A	MISSING	adopted-upstream
+open-sse/utils/dpop.js	A	MISSING	adopted-upstream
+open-sse/utils/ollamaTransform.js	M	ADOPTED	already-upstream
+open-sse/utils/proxyFetch.js	M	DIVERGED	manual-merge(2 hunks)
+open-sse/utils/responsesJsonIdleTimeout.js	A	ADOPTED	already-upstream
+open-sse/utils/stream.js	M	PENDING_CLEAN	adopted-upstream
+open-sse/utils/streamHandler.js	M	DIVERGED	manual-merge(2 hunks)
+open-sse/utils/usageTracking.js	M	ADOPTED	already-upstream
+package.json	M	DIVERGED	manual-merge(3 hunks)
+public/backgrounds/wallpaper-dark.svg	A	MISSING	adopted-upstream
+public/backgrounds/wallpaper.svg	A	MISSING	adopted-upstream
+public/favicon.svg	M	DIVERGED	auto-3way-merge
+public/i18n/literals/id.json	M	DIVERGED	manual-merge(1 hunks)
+public/i18n/literals/th.json	M	DIVERGED	manual-merge(1 hunks)
+public/i18n/literals/vi.json	M	DIVERGED	manual-merge(1 hunks)
+public/i18n/literals/zh-CN.json	M	DIVERGED	manual-merge(1 hunks)
+public/providers/desearch.png	A	ADOPTED	already-upstream
+public/providers/google-ai-plan.png	A	MISSING	adopted-upstream
+scripts/build-icon-font.mjs	A	MISSING	adopted-upstream
+src/app/(dashboard)/dashboard/basic-chat/BasicChatPageClient.js	M	DIVERGED	manual-merge(7 hunks)
+src/app/(dashboard)/dashboard/cli-tools/components/AntigravityToolCard.js	M	DIVERGED	auto-3way-merge
+src/app/(dashboard)/dashboard/cli-tools/components/ApiKeySelect.js	M	DIVERGED	manual-merge(2 hunks)
+src/app/(dashboard)/dashboard/cli-tools/components/BaseUrlSelect.js	M	PENDING_CLEAN	adopted-upstream
+src/app/(dashboard)/dashboard/cli-tools/components/ClaudeToolCard.js	M	DIVERGED	manual-merge(3 hunks)
+src/app/(dashboard)/dashboard/cli-tools/components/ClineToolCard.js	M	DIVERGED	auto-3way-merge
+src/app/(dashboard)/dashboard/cli-tools/components/CodexToolCard.js	M	DIVERGED	auto-3way-merge
+src/app/(dashboard)/dashboard/cli-tools/components/CopilotToolCard.js	M	DIVERGED	manual-merge(1 hunks)
+src/app/(dashboard)/dashboard/cli-tools/components/CoworkToolCard.js	M	DIVERGED	manual-merge(1 hunks)
+src/app/(dashboard)/dashboard/cli-tools/components/DeepSeekTuiToolCard.js	M	DIVERGED	manual-merge(1 hunks)
+src/app/(dashboard)/dashboard/cli-tools/components/DefaultToolCard.js	M	DIVERGED	auto-3way-merge
+src/app/(dashboard)/dashboard/cli-tools/components/DroidToolCard.js	M	DIVERGED	manual-merge(2 hunks)
+src/app/(dashboard)/dashboard/cli-tools/components/EndpointPresetControl.js	M	PENDING_CLEAN	adopted-upstream
+src/app/(dashboard)/dashboard/cli-tools/components/GenericCliToolCard.js	M	DIVERGED	auto-3way-merge
+src/app/(dashboard)/dashboard/cli-tools/components/GrokBuildToolCard.js	M	DIVERGED	manual-merge(1 hunks)
+src/app/(dashboard)/dashboard/cli-tools/components/HermesToolCard.js	M	DIVERGED	auto-3way-merge
+src/app/(dashboard)/dashboard/cli-tools/components/JcodeToolCard.js	M	DIVERGED	manual-merge(2 hunks)
+src/app/(dashboard)/dashboard/cli-tools/components/KiloToolCard.js	M	DIVERGED	auto-3way-merge
+src/app/(dashboard)/dashboard/cli-tools/components/MitmLinkCard.js	M	PENDING_CLEAN	adopted-upstream
+src/app/(dashboard)/dashboard/cli-tools/components/MitmServerCard.js	M	DIVERGED	manual-merge(2 hunks)
+src/app/(dashboard)/dashboard/cli-tools/components/MitmToolCard.js	M	DIVERGED	auto-3way-merge
+src/app/(dashboard)/dashboard/cli-tools/components/OpenClawToolCard.js	M	DIVERGED	manual-merge(2 hunks)
+src/app/(dashboard)/dashboard/cli-tools/components/OpenCodeToolCard.js	M	DIVERGED	manual-merge(2 hunks)
+src/app/(dashboard)/dashboard/cli-tools/components/ToolSummaryCard.js	M	DIVERGED	auto-3way-merge
+src/app/(dashboard)/dashboard/combos/page.js	M	DIVERGED	manual-merge(11 hunks)
+src/app/(dashboard)/dashboard/console-log/ConsoleLogClient.js	M	PENDING_CLEAN	adopted-upstream
+src/app/(dashboard)/dashboard/endpoint/EndpointPageClient.js	M	DIVERGED	manual-merge(6 hunks)
+src/app/(dashboard)/dashboard/endpoint/components/EndpointRow.js	M	PENDING_CLEAN	adopted-upstream
+src/app/(dashboard)/dashboard/endpoint/components/KeyAccessControls.js	M	PENDING_CLEAN	adopted-upstream
+src/app/(dashboard)/dashboard/endpoint/components/KeyEditor.module.css	A	MISSING	adopted-upstream
+src/app/(dashboard)/dashboard/endpoint/components/KeyLimitFields.js	A	MISSING	adopted-upstream
+src/app/(dashboard)/dashboard/endpoint/components/KeyLimitStatus.js	A	MISSING	adopted-upstream
+src/app/(dashboard)/dashboard/endpoint/components/SecurityWarning.js	M	PENDING_CLEAN	adopted-upstream
+src/app/(dashboard)/dashboard/endpoint/components/Tooltip.js	M	PENDING_CLEAN	adopted-upstream
+src/app/(dashboard)/dashboard/endpoint/components/keyAccessDraft.js	A	MISSING	adopted-upstream
+src/app/(dashboard)/dashboard/media-providers/[kind]/[id]/components/EmbeddingExampleCard.js	M	PENDING_CLEAN	adopted-upstream
+src/app/(dashboard)/dashboard/media-providers/[kind]/[id]/components/GenericExampleCard.js	M	PENDING_CLEAN	adopted-upstream
+src/app/(dashboard)/dashboard/media-providers/[kind]/[id]/components/SttExampleCard.js	M	PENDING_CLEAN	adopted-upstream
+src/app/(dashboard)/dashboard/media-providers/[kind]/[id]/components/TtsExampleCard.js	M	PENDING_CLEAN	adopted-upstream
+src/app/(dashboard)/dashboard/media-providers/[kind]/[id]/components/exampleShared.js	M	PENDING_CLEAN	adopted-upstream
+src/app/(dashboard)/dashboard/media-providers/[kind]/[id]/page.js	M	PENDING_CLEAN	adopted-upstream
+src/app/(dashboard)/dashboard/media-providers/[kind]/page.js	M	PENDING_CLEAN	adopted-upstream
+src/app/(dashboard)/dashboard/media-providers/combo/[id]/page.js	M	PENDING_CLEAN	adopted-upstream
+src/app/(dashboard)/dashboard/media-providers/web/page.js	M	ADOPTED	already-upstream
+src/app/(dashboard)/dashboard/mitm/MitmPageClient.js	M	DIVERGED	auto-3way-merge
+src/app/(dashboard)/dashboard/profile/page.js	M	DIVERGED	auto-3way-merge
+src/app/(dashboard)/dashboard/providers/[id]/AddApiKeyModal.js	M	DIVERGED	manual-merge(2 hunks)
+src/app/(dashboard)/dashboard/providers/[id]/BulkImportCodexModal.js	M	PENDING_CLEAN	adopted-upstream
+src/app/(dashboard)/dashboard/providers/[id]/BulkImportGrokCliModal.js	M	PENDING_CLEAN	adopted-upstream
+src/app/(dashboard)/dashboard/providers/[id]/CompatibleModelsSection.js	M	DIVERGED	manual-merge(3 hunks)
+src/app/(dashboard)/dashboard/providers/[id]/ConnectionRow.js	M	DIVERGED	auto-3way-merge
+src/app/(dashboard)/dashboard/providers/[id]/CustomConfigCard.js	M	DIVERGED	auto-3way-merge
+src/app/(dashboard)/dashboard/providers/[id]/ModelRow.js	M	DIVERGED	manual-merge(4 hunks)
+src/app/(dashboard)/dashboard/providers/[id]/page.js	M	DIVERGED	manual-merge(4 hunks)
+src/app/(dashboard)/dashboard/providers/components/ConnectionsCard.js	M	DIVERGED	auto-3way-merge
+src/app/(dashboard)/dashboard/providers/components/ModelAvailabilityBadge.js	M	PENDING_CLEAN	adopted-upstream
+src/app/(dashboard)/dashboard/providers/components/ModelsCard.js	M	PENDING_CLEAN	adopted-upstream
+src/app/(dashboard)/dashboard/providers/components/WebLoginButton.js	M	PENDING_CLEAN	adopted-upstream
+src/app/(dashboard)/dashboard/providers/new/page.js	M	PENDING_CLEAN	adopted-upstream
+src/app/(dashboard)/dashboard/providers/page.js	M	DIVERGED	manual-merge(1 hunks)
+src/app/(dashboard)/dashboard/proxy-pools/page.js	M	DIVERGED	auto-3way-merge
+src/app/(dashboard)/dashboard/pxpipe/PxpipeClient.js	M	PENDING_CLEAN	adopted-upstream
+src/app/(dashboard)/dashboard/settings/pricing/page.js	R092	MISSING	adopted-upstream
+src/app/(dashboard)/dashboard/skills/page.js	M	DIVERGED	auto-3way-merge
+src/app/(dashboard)/dashboard/token-saver/TokenSaverClient.js	M	DIVERGED	manual-merge(1 hunks)
+src/app/(dashboard)/dashboard/translator/page.js	M	DIVERGED	manual-merge(2 hunks)
+src/app/(dashboard)/dashboard/usage/components/OverviewCards.js	M	PENDING_CLEAN	adopted-upstream
+src/app/(dashboard)/dashboard/usage/components/ProviderBarChart.js	M	PENDING_CLEAN	adopted-upstream
+src/app/(dashboard)/dashboard/usage/components/ProviderLimits/QuotaTable.js	M	PENDING_CLEAN	adopted-upstream
+src/app/(dashboard)/dashboard/usage/components/ProviderLimits/UsageCredentialModal.js	A	MISSING	adopted-upstream
+src/app/(dashboard)/dashboard/usage/components/ProviderLimits/index.js	M	DIVERGED	manual-merge(6 hunks)
+src/app/(dashboard)/dashboard/usage/components/ProviderLimits/utils.js	M	DIVERGED	auto-3way-merge
+src/app/(dashboard)/dashboard/usage/components/ProviderTopology.js	M	DIVERGED	manual-merge(5 hunks)
+src/app/(dashboard)/dashboard/usage/components/RequestDetailsTab.js	M	DIVERGED	manual-merge(2 hunks)
+src/app/(dashboard)/dashboard/usage/components/TopModelsChart.js	M	PENDING_CLEAN	adopted-upstream
+src/app/(dashboard)/dashboard/usage/components/UsageChart.js	M	DIVERGED	manual-merge(2 hunks)
+src/app/(dashboard)/dashboard/usage/components/UsageTable.js	M	DIVERGED	manual-merge(1 hunks)
+src/app/(dashboard)/dashboard/usage/page.js	M	DIVERGED	manual-merge(1 hunks)
+src/app/(dashboard)/layout.js	M	PENDING_CLEAN	adopted-upstream
+src/app/api/cli-tools/claude-settings/route.js	M	DIVERGED	manual-merge(1 hunks)
+src/app/api/keys/[id]/route.js	M	DIVERGED	manual-merge(2 hunks)
+src/app/api/keys/route.js	M	DIVERGED	manual-merge(1 hunks)
+src/app/api/models/route.js	M	DIVERGED	auto-3way-merge
+src/app/api/models/test/ping.js	M	DIVERGED	manual-merge(3 hunks)
+src/app/api/oauth/[provider]/[action]/route.js	M	DIVERGED	manual-merge(7 hunks)
+src/app/api/oauth/cursor/auto-import/route.js	M	DIVERGED	manual-merge(3 hunks)
+src/app/api/oauth/cursor/import/route.js	M	PENDING_CLEAN	adopted-upstream
+src/app/api/providers/[id]/models/route.js	M	DIVERGED	manual-merge(2 hunks)
+src/app/api/providers/[id]/test/testUtils.js	M	DIVERGED	manual-merge(5 hunks)
+src/app/api/providers/route.js	M	DIVERGED	manual-merge(1 hunks)
+src/app/api/providers/validate/route.js	M	DIVERGED	manual-merge(3 hunks)
+src/app/api/settings/route.js	M	DIVERGED	auto-3way-merge
+src/app/api/usage/[connectionId]/claude-reset/route.js	M	PENDING_CLEAN	adopted-upstream
+src/app/api/usage/[connectionId]/codex-reset-credits/route.js	M	PENDING_CLEAN	adopted-upstream
+src/app/api/usage/[connectionId]/route.js	M	DIVERGED	manual-merge(2 hunks)
+src/app/api/usage/stream/route.js	M	DIVERGED	manual-merge(1 hunks)
+src/app/api/v1/models/route.js	M	DIVERGED	manual-merge(5 hunks)
+src/app/callback/page.js	M	PENDING_CLEAN	adopted-upstream
+src/app/fonts/material-symbols-outlined.woff2	A	MISSING	adopted-upstream
+src/app/globals.css	M	DIVERGED	manual-merge(1 hunks)
+src/app/landing/components/AnimatedBackground.js	M	PENDING_CLEAN	adopted-upstream
+src/app/landing/components/Features.js	M	PENDING_CLEAN	adopted-upstream
+src/app/landing/components/FlowAnimation.js	M	DIVERGED	manual-merge(1 hunks)
+src/app/landing/components/Footer.js	M	DIVERGED	manual-merge(5 hunks)
+src/app/landing/components/GetStarted.js	M	DIVERGED	manual-merge(5 hunks)
+src/app/landing/components/HeroSection.js	M	DIVERGED	manual-merge(1 hunks)
+src/app/landing/components/HowItWorks.js	M	DIVERGED	manual-merge(2 hunks)
+src/app/landing/components/Navigation.js	M	DIVERGED	manual-merge(2 hunks)
+src/app/landing/page.js	M	DIVERGED	manual-merge(2 hunks)
+src/app/layout.js	M	DIVERGED	manual-merge(1 hunks)
+src/app/login/page.js	M	DIVERGED	auto-3way-merge
+src/i18n/RuntimeI18nProvider.js	M	DIVERGED	manual-merge(1 hunks)
+src/i18n/preference.js	A	DIVERGED	manual-merge(1 hunks)
+src/i18n/runtime.js	M	DIVERGED	manual-merge(5 hunks)
+src/instrumentation.js	M	DIVERGED	auto-3way-merge
+src/lib/db/index.js	M	DIVERGED	manual-merge(3 hunks)
+src/lib/db/repos/apiKeysRepo.js	M	DIVERGED	manual-merge(5 hunks)
+src/lib/db/repos/pricingRepo.js	M	DIVERGED	manual-merge(1 hunks)
+src/lib/db/repos/settingsRepo.js	M	DIVERGED	manual-merge(5 hunks)
+src/lib/db/repos/usageRepo.js	M	DIVERGED	manual-merge(4 hunks)
+src/lib/db/schema.js	M	DIVERGED	manual-merge(2 hunks)
+src/lib/headroom/detect.js	M	ADOPTED	already-upstream
+src/lib/modelCatalog/sync.js	M	DIVERGED	manual-merge(6 hunks)
+src/lib/oauth/constants/oauth.js	M	PENDING_CLEAN	adopted-upstream
+src/lib/oauth/providers/antigravity.js	M	PENDING_CLEAN	adopted-upstream
+src/lib/oauth/providers/chatgpt.js	A	MISSING	adopted-upstream
+src/lib/oauth/providers/cursor.js	M	PENDING_CLEAN	adopted-upstream
+src/lib/oauth/providers/google-ai-plan.js	A	MISSING	adopted-upstream
+src/lib/oauth/providers/index.js	M	PENDING_CLEAN	adopted-upstream
+src/lib/oauth/providers/opencode-console.js	A	MISSING	adopted-upstream
+src/lib/oauth/providers/opendesign.js	A	MISSING	adopted-upstream
+src/lib/oauth/services/antigravity.js	M	PENDING_CLEAN	adopted-upstream
+src/lib/oauth/services/cursor.js	M	PENDING_CLEAN	adopted-upstream
+src/lib/oauth/utils/server.js	M	DIVERGED	auto-3way-merge
+src/lib/providerConnectionResponse.js	M	PENDING_CLEAN	adopted-upstream
+src/lib/tunnel/tailscale/tailscale.js	M	DIVERGED	auto-3way-merge
+src/shared/components/Avatar.js	M	PENDING_CLEAN	adopted-upstream
+src/shared/components/AzureDeploymentPoolFields.js	A	ADOPTED	already-upstream
+src/shared/components/Badge.js	M	PENDING_CLEAN	adopted-upstream
+src/shared/components/Button.js	M	PENDING_CLEAN	adopted-upstream
+src/shared/components/Card.js	M	PENDING_CLEAN	adopted-upstream
+src/shared/components/ChangelogModal.js	M	PENDING_CLEAN	adopted-upstream
+src/shared/components/ComboFormModal.js	M	DIVERGED	auto-3way-merge
+src/shared/components/CursorAuthModal.js	M	DIVERGED	manual-merge(1 hunks)
+src/shared/components/DeferredGoogleAnalytics.js	A	ADOPTED	already-upstream
+src/shared/components/DonateModal.js	M	DIVERGED	auto-3way-merge
+src/shared/components/Drawer.js	M	PENDING_CLEAN	adopted-upstream
+src/shared/components/EditConnectionModal.js	M	DIVERGED	manual-merge(4 hunks)
+src/shared/components/GitLabAuthModal.js	M	PENDING_CLEAN	adopted-upstream
+src/shared/components/Header.js	M	DIVERGED	manual-merge(7 hunks)
+src/shared/components/HeaderLanguage.js	M	DIVERGED	manual-merge(1 hunks)
+src/shared/components/HeaderMenu.js	M	PENDING_CLEAN	adopted-upstream
+src/shared/components/Input.js	M	DIVERGED	manual-merge(2 hunks)
+src/shared/components/KiroAuthModal.js	M	PENDING_CLEAN	adopted-upstream
+src/shared/components/KiroSocialOAuthModal.js	M	PENDING_CLEAN	adopted-upstream
+src/shared/components/LanguageSwitcher.js	M	DIVERGED	manual-merge(2 hunks)
+src/shared/components/Loading.js	M	PENDING_CLEAN	adopted-upstream
+src/shared/components/McpMarketplaceModal.js	M	PENDING_CLEAN	adopted-upstream
+src/shared/components/Modal.js	M	DIVERGED	manual-merge(5 hunks)
+src/shared/components/ModelSelectModal.js	M	DIVERGED	manual-merge(5 hunks)
+src/shared/components/NineRemotePromoModal.js	M	PENDING_CLEAN	adopted-upstream
+src/shared/components/OAuthModal.js	M	DIVERGED	manual-merge(3 hunks)
+src/shared/components/Pagination.js	M	PENDING_CLEAN	adopted-upstream
+src/shared/components/PricingModal.js	M	PENDING_CLEAN	adopted-upstream
+src/shared/components/RequestLogger.js	M	PENDING_CLEAN	adopted-upstream
+src/shared/components/SegmentedControl.js	M	PENDING_CLEAN	adopted-upstream
+src/shared/components/Select.js	M	PENDING_CLEAN	adopted-upstream
+src/shared/components/Sidebar.js	M	DIVERGED	manual-merge(15 hunks)
+src/shared/components/SmartPolicyModal.js	M	PENDING_CLEAN	adopted-upstream
+src/shared/components/ThemeToggle.js	M	PENDING_CLEAN	adopted-upstream
+src/shared/components/Toggle.js	M	PENDING_CLEAN	adopted-upstream
+src/shared/components/Tooltip.js	M	PENDING_CLEAN	adopted-upstream
+src/shared/components/UsageStats.js	M	DIVERGED	manual-merge(7 hunks)
+src/shared/components/XiaomiMimoAuthModal.js	M	PENDING_CLEAN	adopted-upstream
+src/shared/components/layouts/AuthLayout.js	M	PENDING_CLEAN	adopted-upstream
+src/shared/components/layouts/DashboardLayout.js	M	DIVERGED	manual-merge(3 hunks)
+src/shared/constants/apiKeys.js	A	MISSING	adopted-upstream
+src/shared/constants/cliTools.js	M	DIVERGED	auto-3way-merge
+src/shared/constants/config.js	M	DIVERGED	auto-3way-merge
+src/shared/constants/providers.js	M	DIVERGED	auto-3way-merge
+src/shared/constants/ttsProviders.js	M	ADOPTED	already-upstream
+src/shared/utils/bulkAdd.js	M	DIVERGED	auto-3way-merge
+src/shared/utils/keyLimits.js	A	MISSING	adopted-upstream
+src/shared/utils/providerIcon.js	M	DIVERGED	auto-3way-merge
+src/shared/utils/selectableModels.js	M	DIVERGED	manual-merge(1 hunks)
+src/shared/utils/ssrfGuard.js	M	DIVERGED	manual-merge(2 hunks)
+src/shared/utils/usageGrouping.js	A	DIVERGED	manual-merge(3 hunks)
+src/sse/handlers/chat.js	M	DIVERGED	manual-merge(5 hunks)
+src/sse/handlers/stt.js	M	DIVERGED	manual-merge(2 hunks)
+src/sse/handlers/tts.js	M	DIVERGED	manual-merge(1 hunks)
+src/sse/services/auth.js	M	DIVERGED	manual-merge(5 hunks)
+src/sse/services/claudeQuotaRecovery.js	A	MISSING	adopted-upstream
+src/sse/services/codexQuotaRecovery.js	A	MISSING	adopted-upstream
+src/sse/services/keyAccess.js	M	DIVERGED	auto-3way-merge
+src/store/headerFilterStore.js	A	MISSING	adopted-upstream
+tests/__baseline__/alias-baseline.json	M	DIVERGED	manual-merge(3 hunks)
+tests/__baseline__/oauth-urls-baseline.json	M	PENDING_CLEAN	adopted-upstream
+tests/__baseline__/providers-baseline.json	M	DIVERGED	manual-merge(3 hunks)
+tests/__baseline__/verify-alias.mjs	M	PENDING_CLEAN	adopted-upstream
+tests/__baseline__/verify-oauth-urls.mjs	M	PENDING_CLEAN	adopted-upstream
+tests/translator/__snapshots__/golden-url-header.test.js.snap	M	DIVERGED	manual-merge(11 hunks)
+tests/translator/antigravity-inline-text.test.js	A	DIVERGED	manual-merge(3 hunks)
+tests/unit/anthropic-pricing-accuracy.test.js	A	MISSING	adopted-upstream
+tests/unit/antigravity-billing-header-rewrite.test.js	M	PENDING_CLEAN	adopted-upstream
+tests/unit/antigravity-inline-data-chat.test.js	A	DIVERGED	manual-merge(1 hunks)
+tests/unit/antigravity-prompt-rejection.test.js	M	PENDING_CLEAN	adopted-upstream
+tests/unit/antigravity-thought-signature-family.test.js	M	PENDING_CLEAN	adopted-upstream
+tests/unit/api-key-access-draft.test.js	A	MISSING	adopted-upstream
+tests/unit/azure-deployment-pool.test.js	A	ADOPTED	already-upstream
+tests/unit/base-executor-retry.test.js	M	ADOPTED	already-upstream
+tests/unit/buildOutputFilter.test.js	M	ADOPTED	already-upstream
+tests/unit/buildOutputFilterAdversarial.test.js	M	ADOPTED	already-upstream
+tests/unit/capabilities.test.js	M	ADOPTED	already-upstream
+tests/unit/claude-cloaking.test.js	M	PENDING_CLEAN	adopted-upstream
+tests/unit/claude-header-forwarding.test.js	M	DIVERGED	auto-3way-merge
+tests/unit/claude-quota-recovery.test.js	A	MISSING	adopted-upstream
+tests/unit/claude-sonnet-5-5.test.js	M	ADOPTED	already-upstream
+tests/unit/claude-thinking-store.test.js	A	MISSING	adopted-upstream
+tests/unit/claude-to-openai-empty-tool-args.test.js	A	ADOPTED	already-upstream
+tests/unit/codebuddy-sse-finish.test.js	A	ADOPTED	already-upstream
+tests/unit/codex-gpt6-lite.test.js	M	PENDING_CLEAN	adopted-upstream
+tests/unit/codex-native-image-generation.test.js	M	ADOPTED	already-upstream
+tests/unit/codex-quota-recovery.test.js	A	MISSING	adopted-upstream
+tests/unit/codex-reset-credits.test.js	M	PENDING_CLEAN	adopted-upstream
+tests/unit/codex-stream-bootstrap.test.js	A	ADOPTED	already-upstream
+tests/unit/codex-tool-normalization.test.js	M	ADOPTED	already-upstream
+tests/unit/commandcode-headers.test.js	M	PENDING_CLEAN	adopted-upstream
+tests/unit/commandcode-kimi-k3-1-pro.test.js	M	ADOPTED	already-upstream
+tests/unit/commandcode-maxoutput-cap.test.js	A	MISSING	adopted-upstream
+tests/unit/commandcode-new-models.test.js	M	ADOPTED	already-upstream
+tests/unit/commandcode-registry-5951.test.js	A	MISSING	adopted-upstream
+tests/unit/commandcode-usage.test.js	M	PENDING_CLEAN	adopted-upstream
+tests/unit/cursor-agent-h2-proxy.test.js	A	MISSING	adopted-upstream
+tests/unit/cursor-agent-strict-proxy.test.js	M	PENDING_CLEAN	adopted-upstream
+tests/unit/cursor-session.test.js	A	MISSING	adopted-upstream
+tests/unit/custom-model-declared-caps-db.test.js	A	MISSING	adopted-upstream
+tests/unit/custom-model-declared-caps.test.js	A	ADOPTED	already-upstream
+tests/unit/desearch-web-provider.test.js	A	ADOPTED	already-upstream
+tests/unit/fish-audio-tts.test.js	M	ADOPTED	already-upstream
+tests/unit/gemini-live-stt.test.js	M	DIVERGED	auto-3way-merge
+tests/unit/gemini-unknown-schema-fields.test.js	M	ADOPTED	already-upstream
+tests/unit/glm54-capabilities.test.js	A	ADOPTED	already-upstream
+tests/unit/headroom-detect.test.js	M	ADOPTED	already-upstream
+tests/unit/huggingface-image-end-to-end.test.js	M	ADOPTED	already-upstream
+tests/unit/huggingface-router-migration.test.js	M	ADOPTED	already-upstream
+tests/unit/key-access-migration.test.js	M	DIVERGED	manual-merge(2 hunks)
+tests/unit/kimi-executor.test.js	A	ADOPTED	already-upstream
+tests/unit/kiro-auto-vision.test.js	A	ADOPTED	already-upstream
+tests/unit/kiro-catalog-apikey-tokentype.test.js	A	ADOPTED	already-upstream
+tests/unit/kiro-thinking-effort-budget.test.js	A	ADOPTED	already-upstream
+tests/unit/kiro-token-refresh-error.test.js	A	ADOPTED	already-upstream
+tests/unit/locale-preference.test.js	A	MISSING	adopted-upstream
+tests/unit/minimax-live-models.test.js	A	DIVERGED	manual-merge(1 hunks)
+tests/unit/minimax-m4-api-key.test.js	A	ADOPTED	already-upstream
+tests/unit/mistral-vibe-metadata.test.js	A	MISSING	adopted-upstream
+tests/unit/model-catalog-scope.test.js	M	DIVERGED	manual-merge(2 hunks)
+tests/unit/model-test-routing.test.js	M	DIVERGED	manual-merge(1 hunks)
+tests/unit/models-route-shadow-dedupe.test.js	M	ADOPTED	already-upstream
+tests/unit/muse-host-cookies.test.js	A	ADOPTED	already-upstream
+tests/unit/nvidia-params.test.js	M	DIVERGED	auto-3way-merge
+tests/unit/oauth-reconnect-connection.test.js	A	MISSING	not-adopted(SQLite test; see toprouter-oauth-reconnect)
+tests/unit/ollama-ndjson-stream-guard.test.js	A	MISSING	adopted-upstream
+tests/unit/ollama-transform-utf8.test.js	A	ADOPTED	already-upstream
+tests/unit/ollama-usage.test.js	M	ADOPTED	already-upstream
+tests/unit/openai-to-kiro.test.js	M	ADOPTED	already-upstream
+tests/unit/opencode-go-models.test.js	M	ADOPTED	already-upstream
+tests/unit/opencode-go-session.test.js	M	PENDING_CLEAN	adopted-upstream
+tests/unit/opencode-go-systemone.test.js	A	ADOPTED	already-upstream
+tests/unit/opendesign-oauth.test.js	A	MISSING	adopted-upstream
+tests/unit/opendesign-usage.test.js	M	ADOPTED	already-upstream
+tests/unit/openrouter-tts.test.js	A	ADOPTED	already-upstream
+tests/unit/provider-pricing-claude-fable.test.js	M	ADOPTED	already-upstream
+tests/unit/proxy-keepalive-dead-socket.test.js	M	ADOPTED	already-upstream
+tests/unit/quota-wording-rate-limit.test.js	A	ADOPTED	already-upstream
+tests/unit/responses-json-idle-timeout.test.js	A	ADOPTED	already-upstream
+tests/unit/rtk-cursor-pretranslate.test.js	M	ADOPTED	already-upstream
+tests/unit/rtk-git-status-padded-numbered.test.js	A	ADOPTED	already-upstream
+tests/unit/rtk.test.js	M	ADOPTED	already-upstream
+tests/unit/search-local-endpoint.test.js	A	ADOPTED	already-upstream
+tests/unit/ssrf-guard-hardening.test.js	M	DIVERGED	auto-3way-merge
+tests/unit/system-inject.test.js	M	PENDING_CLEAN	adopted-upstream
+tests/unit/tailscale-daemon-detect-5988.test.js	A	ADOPTED	already-upstream
+tests/unit/tts-success-clears-account.test.js	A	ADOPTED	already-upstream
+tests/unit/typed-custom-model-picker.test.js	A	ADOPTED	already-upstream
+tests/unit/usage-dispatch.test.js	M	PENDING_CLEAN	adopted-upstream
+tests/unit/usage-grouping-sort.test.js	A	ADOPTED	already-upstream
+tests/unit/usage-release-rate-limit.test.js	A	MISSING	adopted-upstream
+tests/unit/use-model-caps-alias-fallback.test.js	M	ADOPTED	already-upstream
+tests/unit/v1-models-combo-context.test.js	M	DIVERGED	manual-merge(1 hunks)
+tests/unit/web-fetch-formats.test.js	M	ADOPTED	already-upstream
+tests/unit/xai-stt.test.js	A	ADOPTED	already-upstream
+tests/unit/xai-tts.test.js	A	ADOPTED	already-upstream
+tests/unit/zed-native-auth.test.js	M	ADOPTED	already-upstream

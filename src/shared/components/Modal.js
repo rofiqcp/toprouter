@@ -3,10 +3,86 @@
 import { useEffect, useRef } from "react";
 import { cn } from "@/shared/utils/cn";
 import Button from "./Button";
-import Tooltip from "./Tooltip";
 
-let scrollLocks = 0;
-let originalOverflow;
+// Shared dialog behavior: Escape, focus trap/restore and scroll lock.
+export function useDialogBehavior({ isOpen, onClose, panelRef }) {
+  const onCloseRef = useRef(onClose);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const panel = panelRef.current;
+    const previouslyFocused = document.activeElement;
+    const wasLocked = document.documentElement.classList.contains("lg-scroll-locked");
+    const bodyOverflow = document.body.style.overflow;
+    const scrollRegion = document.querySelector(".lg-scroll-region");
+    const regionOverflow = scrollRegion?.style.overflow;
+
+    document.body.style.overflow = "hidden";
+    document.documentElement.classList.add("lg-scroll-locked");
+    if (scrollRegion) scrollRegion.style.overflow = "hidden";
+
+    const selector = 'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+    const getFocusable = () => Array.from(panel?.querySelectorAll(selector) || [])
+      .filter((el) => el.getClientRects().length > 0);
+
+    const focusFirst = () => {
+      const first = getFocusable()[0];
+      if (first) first.focus();
+      else panel?.focus();
+    };
+    const timer = window.setTimeout(focusFirst, 0);
+
+    const handleKeyDown = (event) => {
+      // A nested picker/confirmation owns Escape and Tab until it closes.
+      if (panel?.inert) return;
+      // Stacked Modals: only the top-most one reacts (TopRouter nested-dialog guard).
+      if (event.defaultPrevented) return;
+      if (panel?.hasAttribute?.("data-router-modal")) {
+        const stack = document.querySelectorAll("[data-router-modal]");
+        if (stack[stack.length - 1] !== panel) return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onCloseRef.current?.();
+        return;
+      }
+      if (event.key !== "Tab") return;
+
+      const items = getFocusable();
+      if (!items.length) {
+        event.preventDefault();
+        panel?.focus();
+        return;
+      }
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (!panel?.contains(document.activeElement)) {
+        event.preventDefault();
+        first.focus();
+      } else if (event.shiftKey && (document.activeElement === first || document.activeElement === panel)) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("keydown", handleKeyDown);
+      document.body.style.overflow = bodyOverflow;
+      if (!wasLocked) document.documentElement.classList.remove("lg-scroll-locked");
+      if (scrollRegion) scrollRegion.style.overflow = regionOverflow || "";
+      if (previouslyFocused instanceof HTMLElement) previouslyFocused.focus();
+    };
+  }, [isOpen, panelRef]);
+}
 
 export default function Modal({
   isOpen,
@@ -17,8 +93,10 @@ export default function Modal({
   size = "md",
   closeOnOverlay = true,
   showTrafficLights = true,
+  inert = false,
   className,
 }) {
+  const panelRef = useRef(null);
   const sizes = {
     sm: "max-w-sm",
     md: "max-w-md",
@@ -27,98 +105,50 @@ export default function Modal({
     full: "max-w-4xl",
   };
 
-  const dialog = useRef(null);
-  useEffect(() => {
-    if (!isOpen) return;
-    const previous = document.activeElement;
-    const root = dialog.current;
-    if (scrollLocks++ === 0) {
-      originalOverflow = document.body.style.overflow;
-      document.body.style.overflow = "hidden";
-    }
-    if (!root.contains(previous)) root.focus({preventScroll:true});
-    return () => {
-      if (--scrollLocks === 0) document.body.style.overflow = originalOverflow;
-      if (previous?.isConnected) previous.focus({preventScroll:true});
-    };
-  }, [isOpen]);
-
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleKey = event => {
-      const root = dialog.current;
-      if (event.defaultPrevented || !root || Array.from(document.querySelectorAll("[data-router-modal]")).at(-1) !== root) return;
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        onClose?.();
-      } else if (event.key === "Tab") {
-        const controls = [...root.querySelectorAll("button, input, textarea, select, a[href], [tabindex]")].filter(el=>el.tabIndex>=0 && !el.disabled && el.getClientRects().length);
-        const first = controls[0] || root, last = controls.at(-1) || root;
-        if (document.activeElement === root || !root.contains(document.activeElement) ||
-            document.activeElement === (event.shiftKey ? first : last)) {
-          event.preventDefault();
-          (event.shiftKey ? last : first).focus();
-        }
-      }
-    };
-    document.addEventListener("keydown",handleKey);
-    return () => document.removeEventListener("keydown",handleKey);
-  }, [isOpen, onClose]);
+  useDialogBehavior({ isOpen, onClose, panelRef });
 
   if (!isOpen) return null;
 
   return (
-    <div ref={dialog} data-router-modal="" role="dialog" aria-modal="true" aria-label={typeof title === "string" ? title : undefined} tabIndex={-1} className="fixed inset-0 z-50 flex items-center justify-center p-4 outline-none">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       {/* Overlay */}
       <div
-        className="absolute inset-0 bg-black/50 fade-in"
+        className="absolute inset-0 lg-scrim fade-in"
         onClick={closeOnOverlay ? onClose : undefined}
       />
 
       {/* Modal content */}
       <div
+        ref={panelRef}
+        data-router-modal=""
+        role="dialog"
+        inert={inert}
+        aria-modal="true"
+        aria-label={(typeof title === "string" && title) || "Dialog"}
+        tabIndex={-1}
         className={cn(
-          "relative flex min-w-0 w-full flex-col max-h-[calc(100dvh-2rem)] bg-surface",
-          "border border-border-subtle",
-          "rounded-[14px] shadow-[var(--shadow-elev)]",
-          "fade-in",
+          "relative flex min-w-0 w-full flex-col max-h-[calc(100dvh-2rem)] lg-glass-strong",
+          "rounded-[28px]",
+          "lg-materialize",
           sizes[size],
           className
         )}
       >
         {/* Header */}
         {(title || showTrafficLights) && (
-          <div className="flex items-center justify-between p-2 border-b border-border-subtle">
-            <div className="flex items-center">
-              {/* Traffic lights — desktop only */}
-              {showTrafficLights && (
-                <div className="hidden md:flex items-center gap-2 mr-4 ml-2">
-                  <Tooltip text="Close" position="top" color="#FF5F56">
-                    <button
-                      type="button" onClick={onClose}
-                      aria-label="Close"
-                      title="Close"
-                      className="w-4 h-4 rounded-full bg-[#FF5F56] hover:brightness-90 transition-all cursor-pointer flex items-center justify-center group/dot"
-                    >
-                      <span className="text-[9px] font-bold text-white opacity-0 group-hover/dot:opacity-100 transition-opacity leading-none">✕</span>
-                    </button>
-                  </Tooltip>
-                  <div className="w-4 h-4 rounded-full bg-[#3a3a3a]/20 dark:bg-white/15 cursor-not-allowed" />
-                  <div className="w-4 h-4 rounded-full bg-[#3a3a3a]/20 dark:bg-white/15 cursor-not-allowed" />
-                </div>
-              )}
-              {title && (
-                <h2 className="text-lg font-semibold text-text-main">{title}</h2>
-              )}
-            </div>
-            {/* X button — mobile only */}
+          <div className="flex min-h-12 items-center justify-between gap-3 border-b border-border p-2 pl-4">
+            {title ? (
+              <h2 className="min-w-0 truncate text-lg font-semibold text-text-main">{title}</h2>
+            ) : (
+              <span />
+            )}
             <button
-              type="button" onClick={onClose}
+              type="button"
+              onClick={onClose}
               aria-label="Close"
-              className="md:hidden p-1.5 rounded-[10px] text-text-muted hover:bg-surface-2 hover:text-text-main transition-colors"
+              className="flex size-8 shrink-0 items-center justify-center rounded-full text-text-muted transition-colors hover:bg-black/[0.04] hover:text-text-main dark:hover:bg-white/8"
             >
-              <span className="material-symbols-outlined text-[20px]">close</span>
+              <span className="material-symbols-outlined text-[18px]">close</span>
             </button>
           </div>
         )}
@@ -128,7 +158,7 @@ export default function Modal({
 
         {/* Footer */}
         {footer && (
-          <div className="flex flex-wrap items-center justify-end gap-3 p-4 sm:p-6 border-t border-border-subtle">
+          <div className="flex flex-wrap items-center justify-end gap-3 p-4 sm:p-5 sm:px-6 border-t border-border">
             {footer}
           </div>
         )}

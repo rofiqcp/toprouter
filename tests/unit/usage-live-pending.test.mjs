@@ -7,21 +7,21 @@ test("concurrent requests share one model without dropping the remaining pending
   const provider = "nvidia-nim";
   const connection = "concurrency-test";
   const key = model + " (" + provider + ")";
-  const timerKey = connection + "|" + key;
+  // v0.6.3 tracker: start returns a per-request handle; legacy stop still closes one request.
+  const first = trackPendingRequest(model, provider, connection, true);
   trackPendingRequest(model, provider, connection, true);
-  trackPendingRequest(model, provider, connection, true);
+  assert.equal(typeof first?.finish, "function");
   assert.equal(global._pendingRequests.byModel[key], 2);
   assert.equal(global._pendingRequests.byAccount[connection][key], 2);
-  assert.equal(global._pendingTimers[timerKey].length, 2);
 
-  trackPendingRequest(model, provider, connection, false);
+  first.finish();
   assert.equal(global._pendingRequests.byModel[key], 1);
-  assert.equal(global._pendingTimers[timerKey].length, 1);
+  first.finish(); // idempotent: a handle closes its own request only once
+  assert.equal(global._pendingRequests.byModel[key], 1);
 
   trackPendingRequest(model, provider, connection, false);
   assert.equal(global._pendingRequests.byModel[key], undefined);
   assert.equal(global._pendingRequests.byAccount[connection], undefined);
-  assert.equal(global._pendingTimers[timerKey], undefined);
 
   trackPendingRequest(model, provider, connection, false);
   assert.equal(global._pendingRequests.byModel[key], undefined);

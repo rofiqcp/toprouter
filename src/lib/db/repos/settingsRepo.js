@@ -66,6 +66,8 @@ const DEFAULT_SETTINGS = {
   customPromptEnabled: false,
   customPrompt: "",
   customPromptConfig: null,
+  // REA allow: replace built-in security-policy paragraphs with REA guidance.
+  reaAllowEnabled: false,
   pxpipeEnabled: false,
   pxpipeAutoInstall: true,
   pxpipeMinChars: 25000,

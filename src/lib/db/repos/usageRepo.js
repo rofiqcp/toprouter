@@ -8,15 +8,16 @@ import { getDatabase } from "../driver.js";
 import { parseJson, stringifyJson } from "../helpers/jsonCol.js";
 import { getMeta, setMeta } from "../helpers/metaStore.js";
 
-// Generative streams may legitimately run for multiple minutes.
-const PENDING_TIMEOUT_MS = 10 * 60 * 1000;
+// Generative streams may legitimately run for multiple minutes: the pending
+// entry expires only after this long WITHOUT activity (handle.touch() refreshes it).
+const PENDING_IDLE_TIMEOUT_MS = 15 * 60 * 1000;
+const ERROR_HIGHLIGHT_MS = 10 * 1000;
 const RING_CAP = 50;
 const CONN_CACHE_TTL_MS = 30 * 1000;
 const PERIOD_MS = { "24h": 86400000, "7d": 604800000, "30d": 2592000000, "60d": 5184000000 };
 
 // Cleanup intervals untuk memory leak prevention
 const CLEANUP_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
-const MAX_PENDING_TIMERS = 1000;
 const MAX_PENDING_REQUESTS_PER_ACCOUNT = 100;
 
 const maskApiKey = maskUsageKey;
@@ -28,36 +29,23 @@ if (!global._statsEmitter) {
   global._statsEmitter = new EventEmitter();
   global._statsEmitter.setMaxListeners(50);
 }
-if (!global._pendingTimers) global._pendingTimers = {};
+if (!global._pendingGroups) global._pendingGroups = new Map();
 if (!global._recentRing) global._recentRing = { items: [], initialized: false };
 if (!global._connectionMapCache) global._connectionMapCache = { map: {}, ts: 0 };
 if (!global._statsEmitTimers) global._statsEmitTimers = { pending: null, update: null };
 
 const pendingRequests = global._pendingRequests;
 const lastErrorProvider = global._lastErrorProvider;
-const pendingTimers = global._pendingTimers;
+const pendingGroups = global._pendingGroups;
 const recentRing = global._recentRing;
 const connCache = global._connectionMapCache;
 const statsEmitTimers = global._statsEmitTimers;
 
 export const statsEmitter = global._statsEmitter;
 
-// Periodic cleanup untuk pendingTimers dan pendingRequests
+// Periodic cleanup untuk pendingRequests. Pending groups retire themselves via
+// their own idle timers (PENDING_IDLE_TIMEOUT_MS); this only trims orphaned counters.
 const pendingCleanupInterval = setInterval(() => {
-  const now = Date.now();
-  const MAX_TIMER_AGE = 2 * 60 * 1000; // 2 minutes
-  
-  // Cleanup stale pending timers
-  let timerCount = 0;
-  for (const [key, timer] of Object.entries(pendingTimers)) {
-    timerCount++;
-    if (timerCount > MAX_PENDING_TIMERS) {
-      if (Array.isArray(timer)) timer.forEach(clearTimeout);
-      else clearTimeout(timer);
-      delete pendingTimers[key];
-    }
-  }
-  
   // Cleanup orphaned pendingRequests entries (byModel size > reasonable)
   const byModelKeys = Object.keys(pendingRequests.byModel);
   if (byModelKeys.length > 100) {
@@ -229,43 +217,75 @@ function changePendingCount(modelKey, connectionId, delta) {
   }
 }
 
+export function getActiveProviders() {
+  const providers = new Set();
+  for (const group of pendingGroups.values()) {
+    if (group.provider) providers.add(group.provider);
+  }
+  return [...providers];
+}
+
+function logPending(phase, provider, model, error = false) {
+  const t = new Date().toLocaleTimeString("en-US", { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  console.log(`[${t}] [PENDING] ${phase}${error ? " (ERROR)" : ""} | provider=${provider} | model=${model}`);
+}
+
+/**
+ * Starts (started=true) or ends one in-flight request. A start returns a handle
+ * { finish(failed), touch() }: finish retires exactly this request, touch keeps a
+ * long stream alive past the idle timeout. Legacy callers may still end a request
+ * with started=false; that retires the oldest request of the same account+model.
+ */
 export function trackPendingRequest(model, provider, connectionId, started, error = false) {
-  const modelKey = provider ? `${model} (${provider})` : model;
   // No-auth/free providers still need a stable topology identity.
   const activeConnectionId = connectionId || `direct:${provider || "unknown"}`;
-  const timerKey = `${activeConnectionId}|${modelKey}`;
-  const timers = Array.isArray(pendingTimers[timerKey]) ? pendingTimers[timerKey] : [];
-  if (started) changePendingCount(modelKey, activeConnectionId, 1);
-  else if (timers.length) changePendingCount(modelKey, activeConnectionId, -1);
-
-  if (started) {
-    const timer = setTimeout(() => {
-      const queue = pendingTimers[timerKey];
-      if (!Array.isArray(queue)) return;
-      const index = queue.indexOf(timer);
-      if (index < 0) return;
-      queue.splice(index, 1);
-      if (queue.length === 0) delete pendingTimers[timerKey];
-      changePendingCount(modelKey, activeConnectionId, -1);
-      scheduleStatsEvent("pending");
-    }, PENDING_TIMEOUT_MS);
-    timer.unref?.();
-    timers.push(timer);
-    pendingTimers[timerKey] = timers;
-  } else if (timers.length) {
-    // FIFO: a completed request retires one timer, not the whole model.
-    clearTimeout(timers.shift());
-    if (timers.length === 0) delete pendingTimers[timerKey];
+  const key = JSON.stringify([activeConnectionId, model, provider]);
+  let group = pendingGroups.get(key);
+  if (!started) {
+    const finish = group?.requests.values().next().value;
+    finish?.(error);
+    return;
   }
 
-  if (!started && error && provider) {
-    lastErrorProvider.provider = provider.toLowerCase();
-    lastErrorProvider.ts = Date.now();
+  if (!group) {
+    group = { provider, requests: new Set() };
+    pendingGroups.set(key, group);
   }
+  const modelKey = provider ? `${model} (${provider})` : model;
+  const updateCounts = (delta) => {
+    changePendingCount(modelKey, activeConnectionId, delta);
+    scheduleStatsEvent("pending");
+  };
 
-  const t = new Date().toLocaleTimeString("en-US", { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
-  console.log(`[${t}] [PENDING] ${started ? "START" : "END"}${error ? " (ERROR)" : ""} | provider=${provider} | model=${model}`);
-  scheduleStatsEvent("pending");
+  const finish = (failed = false) => {
+    if (!group.requests.delete(finish)) return;
+    clearTimeout(timer);
+    if (failed && provider) {
+      lastErrorProvider.provider = provider.toLowerCase();
+      lastErrorProvider.ts = Date.now();
+      clearTimeout(lastErrorProvider.timer);
+      lastErrorProvider.timer = setTimeout(() => scheduleStatsEvent("pending"), ERROR_HIGHLIGHT_MS);
+      lastErrorProvider.timer.unref?.();
+    }
+    updateCounts(-1);
+    logPending("END", provider, model, failed === true);
+    if (!group.requests.size) {
+      pendingGroups.delete(key);
+      statsEmitter.emit("activity");
+    }
+  };
+  const timer = setTimeout(finish, PENDING_IDLE_TIMEOUT_MS);
+  timer.unref?.();
+  group.requests.add(finish);
+  updateCounts(1);
+  logPending("START", provider, model);
+  if (group.requests.size === 1) statsEmitter.emit("activity");
+  return {
+    finish,
+    touch() {
+      if (group.requests.has(finish)) timer.refresh?.();
+    },
+  };
 }
 
 export async function getActiveRequests() {
@@ -309,7 +329,7 @@ export async function getActiveRequests() {
     })
     .slice(0, 20);
 
-  const errorProvider = (Date.now() - lastErrorProvider.ts < 10000) ? lastErrorProvider.provider : "";
+  const errorProvider = (Date.now() - lastErrorProvider.ts < ERROR_HIGHLIGHT_MS) ? lastErrorProvider.provider : "";
   const pending = { byModel: { ...pendingRequests.byModel }, byAccount: { ...pendingRequests.byAccount } };
   return { activeRequests, recentRequests, errorProvider, pending };
 }
@@ -487,7 +507,7 @@ export async function getUsageStats(period = "all") {
     pending: pendingRequests,
     activeRequests: [],
     recentRequests,
-    errorProvider: (Date.now() - lastErrorProvider.ts < 10000) ? lastErrorProvider.provider : "",
+    errorProvider: (Date.now() - lastErrorProvider.ts < ERROR_HIGHLIGHT_MS) ? lastErrorProvider.provider : "",
   };
 
   // Active requests

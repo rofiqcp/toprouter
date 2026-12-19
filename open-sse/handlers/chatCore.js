@@ -1,7 +1,7 @@
-import { AntigravityInlineDataError } from "../translator/errors.js";
 import { randomUUID } from "node:crypto";
 import { detectFormat, getTargetFormat, resolveTransport } from "../services/provider.js";
 import { translateRequest } from "../translator/index.js";
+import { AntigravityInlineDataError } from "../translator/errors.js";
 import { applyThinking, extractThinking, stripThinkingSuffix } from "../translator/concerns/thinkingUnified.js";
 import { FORMATS } from "../translator/formats.js";
 import { normalizeClaudePassthrough, anchorClaudeCache } from "../translator/formats/claude.js";
@@ -237,7 +237,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
       }
     }
     // Normalize newer Cowork/CC beta shapes (adaptive thinking, mid-conversation system) the API rejects
-    if (clientTool === "claude") normalizeClaudePassthrough(translatedBody, translatedBody.model);
+    if (clientTool === "claude") normalizeClaudePassthrough(translatedBody, translatedBody.model, provider);
   } else {
     try {
       translatedBody = translateRequest(sourceFormat, targetFormat, upstreamModel, body, stream, credentials, provider, reqLogger, stripList, connectionId, clientTool);
@@ -246,7 +246,6 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
       throw error;
     }
     if (!translatedBody) {
-      trackPendingRequest(model, provider, connectionId, false, true);
       return createErrorResult(HTTP_STATUS.BAD_REQUEST, `Failed to translate request for ${sourceFormat} → ${targetFormat}`);
     }
     toolNameMap = translatedBody._toolNameMap;
@@ -348,11 +347,17 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     xf.push(`PONYTAIL:${ponytailLevel}`);
   }
 
-  // Custom prompt: user-authored instruction, independent of the savers above
+  // Keep examples out of the original request, session detection and compression.
   if (customPromptEnabled) {
     const pairs = body.previous_response_id || body.conversation ? null : customPromptPairs;
+    const originalInput = translatedBody.input;
     if (injectCustomPrompt(translatedBody, finalFormat, customPrompt, pairs)) {
       xf.push(`CUSTOMPROMPT:${customPrompt?.trim().length || 0}c${pairs?.length ? `+${pairs.length}pairs` : ""}`);
+      // Codex derives its cache key from the first assistant turn unless given the original session.
+      if (provider === "codex" && pairs?.length && originalInput !== translatedBody.input &&
+          !translatedBody.prompt_cache_key && sessionSeed && sessionSeed !== connectionId) {
+        translatedBody.prompt_cache_key = sessionSeed;
+      }
     }
   }
 
@@ -378,18 +383,26 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   traceTimeline?.mark("outbound_ready");
 
   const executor = getExecutor(provider);
-  trackPendingRequest(model, provider, connectionId, true);
+  const pending = trackPendingRequest(model, provider, connectionId, true);
+  // Upstream handle API ({ finish, touch }). If the usage repo still returns
+  // nothing, fall back to the legacy start/stop pair. Closes exactly once.
+  let pendingClosed = false;
+  const finishPending = (failed = false) => {
+    if (pendingClosed) return;
+    pendingClosed = true;
+    if (typeof pending?.finish === "function") pending.finish(failed);
+    else trackPendingRequest(model, provider, connectionId, false, failed);
+  };
+  const trackDone = () => finishPending();
   appendRequestLog({ model, provider, connectionId, status: "PENDING" }).catch(() => { });
 
   const msgCount = translatedBody.messages?.length || translatedBody.input?.length || translatedBody.contents?.length || translatedBody.request?.contents?.length || 0;
   log?.debug?.("REQUEST", `${provider.toUpperCase()} | ${model} | ${msgCount} msgs`);
 
   const streamController = createStreamController({
-    onDisconnect: (reason) => {
-      trackPendingRequest(model, provider, connectionId, false);
-      if (onDisconnect) onDisconnect(reason);
-    },
-    onError: () => trackPendingRequest(model, provider, connectionId, false),
+    onDisconnect,
+    onFinish: trackDone,
+    onActivity: pending?.touch,
     log, provider, model, reqTag, signal
   });
 
@@ -485,7 +498,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     reqLogger.logTargetRequest(providerUrl, providerHeaders, finalBody);
   } catch (error) {
     traceTimeline?.mark("upstream_exception", error?.name === "AbortError" ? 499 : 502);
-    trackPendingRequest(model, provider, connectionId, false, true);
+    finishPending(true);
     appendRequestLog({ model, provider, connectionId, status: `FAILED ${error.name === "AbortError" ? 499 : HTTP_STATUS.BAD_GATEWAY}` }).catch(() => { });
     saveRequestDetail(buildRequestDetail({
       provider, model, connectionId,
@@ -571,8 +584,8 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   // Provider returned error
   if (!providerResponse.ok) {
     traceTimeline?.mark("upstream_http_error", providerResponse.status);
-    trackPendingRequest(model, provider, connectionId, false, true);
-    const { statusCode, message, resetsAtMs } = await parseUpstreamError(providerResponse, executor);
+    const { statusCode, message, resetsAtMs } = await parseUpstreamError(providerResponse, executor)
+      .finally(() => finishPending(true));
     appendRequestLog({ model, provider, connectionId, status: `FAILED ${statusCode}` }).catch(() => { });
     saveRequestDetail(buildRequestDetail({
       provider, model, connectionId,
@@ -601,7 +614,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     traceId, traceContext: { ...traceContext, upstreamStatus: providerResponse.status },
     pxpipe: pxpipeSummary, reqTag, log };
   const appendLog = (extra) => appendRequestLog({ model, provider, connectionId, ...extra }).catch(() => { });
-  const trackDone = () => trackPendingRequest(model, provider, connectionId, false);
+  pending?.touch();
 
   // Provider forced streaming but client wants JSON. The Responses wire always
   // streams upstream (openaiToOpenAIResponsesRequest pins stream:true), so a
@@ -654,7 +667,16 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     traceContext: { ...sharedCtx.traceContext, streamCapture, streamTerminalState },
   };
   const { onStreamComplete, streamDetailId } = buildOnStreamComplete(capturedCtx);
-  return handleStreamingResponse({ ...capturedCtx, providerResponse, sourceFormat, targetFormat: providerResponseFormat, userAgent, reqLogger, toolNameMap, customToolNames, streamController, onStreamComplete, streamDetailId, credentials });
+  try {
+    return await handleStreamingResponse({
+      ...capturedCtx, providerResponse, sourceFormat, targetFormat: providerResponseFormat, userAgent,
+      reqLogger, toolNameMap, customToolNames, streamController, streamDetailId, credentials,
+      onStreamComplete, onTerminal: trackDone,
+    });
+  } catch (error) {
+    finishPending(true);
+    throw error;
+  }
 }
 
 export function isTokenExpiringSoon(expiresAt, bufferMs = 5 * 60 * 1000) {

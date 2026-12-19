@@ -1,4 +1,5 @@
 import { probeDesearchApiKey } from "open-sse/services/desearch.js";
+import { probeBedrockCredentials } from "open-sse/executors/bedrock.js";
 import { createKimiApiKeyProbe, isKimiApiKeyAccepted } from "open-sse/services/kimi.js";
 import { NextResponse } from "next/server";
 import { getProviderNodeById } from "@/models";
@@ -251,6 +252,12 @@ export async function POST(request) {
         const res = await fetch(probe.url, { ...probe.options, signal: AbortSignal.timeout(8000) });
         const valid = isNousApiKeyAccepted(res.status);
         return NextResponse.json({ valid, error: valid ? null : getNousApiKeyValidationError(res.status) });
+      }
+
+      // AWS-signed providers (Bedrock) have no bearer key for the generic probes below, which
+      // would reject bedrock outright and send bedrock-xai to a literal "{region}" host.
+      if (AI_PROVIDERS[provider]?.credentialForm === "aws") {
+        return NextResponse.json(await probeBedrockCredentials({ apiKey, providerSpecificData }, fetch));
       }
 
       if (provider === "desearch") return NextResponse.json(await probeDesearchApiKey(apiKey));

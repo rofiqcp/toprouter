@@ -1,4 +1,6 @@
 // Official OpenCode Console API: https://opencode.ai/docs/console/api/inference/
+import { OPENCODE_CONSOLE_OAUTH } from "../shared.js";
+
 export default {
   "id": "opencode-zen",
   "alias": "ocz",
@@ -10,12 +12,16 @@ export default {
     "textIcon": "OZ",
     "website": "https://opencode.ai",
     "notice": {
-      "text": "Official paid Console API. Use your personal or service-account API key. Free chat models are excluded.",
+      "text": "Official paid Console API. Sign in with your OpenCode Console account or use a personal or service-account API key. Free chat models are excluded.",
       "apiKeyUrl": "https://opencode.ai/auth"
     }
   },
   "category": "apikey",
   "authType": "apikey",
+  // Upstream v0.6.3: OpenCode Console device sign-in, same account as the API key.
+  "authModes": ["oauth", "apikey"],
+  "hasOAuth": true,
+  "oauth": OPENCODE_CONSOLE_OAUTH,
   "transport": {
     "baseUrl": "https://opencode.ai/inference/openai/v1/chat/completions",
     "format": "openai",

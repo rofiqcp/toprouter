@@ -61,7 +61,6 @@ describe("/v1/models combo limits", () => {
     }
   });
 
-
   it.each([
     ["ocg", "opencode-go", "mimo-v2.5"],
     ["xmtp", "xiaomi-tokenplan", "mimo-v2.5"],

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useMemo, useCallback, useRef } from "react";
+import { memo, useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import { FREE_PROVIDERS, AI_PROVIDERS } from "@/shared/constants/providers";
 
@@ -12,13 +12,151 @@ function isLLMProvider(id) {
 }
 import Badge from "./Badge";
 import Card from "./Card";
-import OverviewCards from "@/app/(dashboard)/dashboard/usage/components/OverviewCards";
-import UsageTable, { fmt, fmtTime } from "@/app/(dashboard)/dashboard/usage/components/UsageTable";
-import dynamic from "next/dynamic";
+import { Skeleton } from "./Loading";
+import OverviewCardsBase from "@/app/(dashboard)/dashboard/usage/components/OverviewCards";
+import UsageTableBase, { fmt, fmtTime } from "@/app/(dashboard)/dashboard/usage/components/UsageTable";
 import { buildUsageGroups } from "@/shared/utils/usageGrouping";
-// Lazy-load: keeps @xyflow/react out of the shared bundle until topology renders
-const ProviderTopology = dynamic(() => import("@/app/(dashboard)/dashboard/usage/components/ProviderTopology"), { ssr: false });
-const UsageChart = dynamic(() => import("@/app/(dashboard)/dashboard/usage/components/UsageChart"), { ssr: false });
+import dynamic from "next/dynamic";
+const TOPOLOGY_SKELETON_NODES = [
+  { left: "24%", top: "24%" },
+  { left: "76%", top: "24%" },
+  { left: "24%", top: "76%" },
+  { left: "76%", top: "76%" },
+];
+
+function TopologySkeleton() {
+  return (
+    <div className="relative h-[320px] w-full min-w-0 overflow-hidden rounded-[14px] lg-surface lg-pane-flow sm:h-[480px]">
+      <Skeleton className="absolute left-1/2 top-1/2 h-14 w-32 -translate-x-1/2 -translate-y-1/2 rounded-[16px]" />
+      {TOPOLOGY_SKELETON_NODES.map((pos, i) => (
+        <Skeleton
+          key={i}
+          className="absolute h-11 w-24 -translate-x-1/2 -translate-y-1/2 rounded-[14px] sm:w-28"
+          style={{ left: pos.left, top: pos.top }}
+        />
+      ))}
+    </div>
+  );
+}
+
+function ChartBarsSkeleton({ height = "h-[180px]", bars = 8 }) {
+  const heights = [45, 72, 55, 88, 62, 78, 50, 68];
+  return (
+    <div className={`flex w-full items-end gap-2 px-2 pb-3 ${height}`}>
+      {Array.from({ length: bars }, (_, i) => (
+        <Skeleton
+          key={i}
+          className="flex-1 rounded-[6px]"
+          style={{ height: `${heights[i % heights.length]}%` }}
+        />
+      ))}
+    </div>
+  );
+}
+
+function UsageChartSkeleton() {
+  return (
+    <Card className="flex min-w-0 flex-col gap-3 p-3 sm:p-4">
+      <Skeleton className="h-9 w-48 rounded-full" />
+      <ChartBarsSkeleton height="h-[220px]" bars={12} />
+    </Card>
+  );
+}
+
+function OverviewCardsSkeleton() {
+  return (
+    <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 sm:gap-4">
+      {Array.from({ length: 5 }, (_, i) => (
+        <Card key={i} className="flex min-w-0 flex-col items-center gap-2 px-3 py-4 text-center sm:px-4">
+          <Skeleton className="h-3 w-24" />
+          <Skeleton className="h-6 w-20" />
+        </Card>
+      ))}
+    </div>
+  );
+}
+
+function RecentRequestsSkeleton() {
+  return (
+    <Card className="flex min-w-0 flex-col overflow-hidden" padding="sm" style={{ height: 480 }}>
+      <div className="shrink-0 border-b border-border px-1 py-2">
+        <Skeleton className="h-3 w-28" />
+      </div>
+      <div className="flex flex-1 flex-col gap-3 p-2">
+        {Array.from({ length: 7 }, (_, i) => (
+          <div key={i} className="flex items-center gap-2">
+            <Skeleton className="size-2 rounded-full" />
+            <Skeleton className="h-3 flex-1" />
+            <Skeleton className="h-3 w-14" />
+            <Skeleton className="h-3 w-10" />
+          </div>
+        ))}
+      </div>
+    </Card>
+  );
+}
+
+function UsageTableSkeleton() {
+  return (
+    <Card className="overflow-hidden">
+      <div className="border-b border-border-subtle px-4 py-3">
+        <Skeleton className="h-4 w-44" />
+      </div>
+      <div className="px-4 py-3">
+        {Array.from({ length: 6 }, (_, i) => (
+          <div key={i} className="flex items-center gap-3 border-b border-border-subtle py-1.5 last:border-0">
+            <Skeleton className="size-6 rounded-full" />
+            <Skeleton className="h-3 flex-1" />
+            <Skeleton className="h-3 w-20" />
+            <Skeleton className="h-3 w-14" />
+            <Skeleton className="h-3 w-16" />
+          </div>
+        ))}
+      </div>
+    </Card>
+  );
+}
+
+export function UsageStatsSkeleton() {
+  return (
+    <div className="flex min-w-0 flex-col gap-6">
+      <OverviewCardsSkeleton />
+      <div className="grid min-w-0 grid-cols-1 items-stretch gap-2 lg:grid-cols-[minmax(0,2fr)_minmax(280px,1fr)]">
+        <TopologySkeleton />
+        <RecentRequestsSkeleton />
+      </div>
+      <UsageChartSkeleton />
+      <UsageTableSkeleton />
+    </div>
+  );
+}
+
+export function UsagePageSkeleton() {
+  return (
+    <div className="flex min-w-0 flex-col gap-6 px-1 sm:px-0">
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+        <Skeleton className="h-9 w-40 rounded-full" />
+        <Skeleton className="h-9 w-56 rounded-full" />
+      </div>
+      <UsageStatsSkeleton />
+    </div>
+  );
+}
+
+// Lazy-load: keeps @xyflow/react and recharts out of the shared bundle until rendered
+const ProviderTopology = dynamic(() => import("@/app/(dashboard)/dashboard/usage/components/ProviderTopology"), {
+  ssr: false,
+  loading: () => <TopologySkeleton />,
+});
+const UsageChart = dynamic(() => import("@/app/(dashboard)/dashboard/usage/components/UsageChart"), {
+  ssr: false,
+  loading: () => <UsageChartSkeleton />,
+});
+
+const OverviewCards = memo(OverviewCardsBase);
+const UsageTable = memo(UsageTableBase);
+const MemoProviderTopology = memo(ProviderTopology);
+const MemoUsageChart = memo(UsageChart);
 
 function timeAgo(timestamp) {
   const diff = Math.floor((Date.now() - new Date(timestamp)) / 1000);
@@ -28,15 +166,32 @@ function timeAgo(timestamp) {
   return `${Math.floor(diff / 86400)}d ago`;
 }
 
+// Shared one-second clock for all relative timestamps.
+const clockSubscribers = new Set();
+let clockTimer = null;
+
+function subscribeClock(callback) {
+  clockSubscribers.add(callback);
+  if (!clockTimer) {
+    clockTimer = setInterval(() => {
+      clockSubscribers.forEach((fn) => fn());
+    }, 1000);
+  }
+  return () => {
+    clockSubscribers.delete(callback);
+    if (clockSubscribers.size === 0 && clockTimer) {
+      clearInterval(clockTimer);
+      clockTimer = null;
+    }
+  };
+}
+
 // Auto-update time display every second without re-rendering parent
 function TimeAgo({ timestamp }) {
   const [, setTick] = useState(0);
-  
-  useEffect(() => {
-    const timer = setInterval(() => setTick(t => t + 1), 1000);
-    return () => clearInterval(timer);
-  }, []);
-  
+
+  useEffect(() => subscribeClock(() => setTick(t => t + 1)), []);
+
   return <>{timeAgo(timestamp)}</>;
 }
 
@@ -65,7 +220,7 @@ function RecentRequests({ requests = [] }) {
               {requests.map((r, i) => {
                 const ok = !r.status || r.status === "ok" || r.status === "success";
                 return (
-                  <tr key={i} className="hover:bg-bg-subtle transition-colors">
+                  <tr key={i} className="hover:bg-surface-2 transition-colors">
                     <td className="py-1.5">
                       <span className={`block w-1.5 h-1.5 rounded-full ${ok ? "bg-success" : "bg-error"}`} />
                     </td>
@@ -91,7 +246,7 @@ const MODEL_COLUMNS = [
   { field: "rawModel", label: "Model" },
   { field: "provider", label: "Provider" },
   { field: "requests", label: "Requests", align: "right" },
-  { field: "lastUsed", label: "Last Used", align: "right" },
+  { field: "lastUsed", label: "Last", align: "right" },
 ];
 
 const ACCOUNT_COLUMNS = [
@@ -99,7 +254,7 @@ const ACCOUNT_COLUMNS = [
   { field: "provider", label: "Provider" },
   { field: "accountName", label: "Account" },
   { field: "requests", label: "Requests", align: "right" },
-  { field: "lastUsed", label: "Last Used", align: "right" },
+  { field: "lastUsed", label: "Last", align: "right" },
 ];
 
 const API_KEY_COLUMNS = [
@@ -107,7 +262,7 @@ const API_KEY_COLUMNS = [
   { field: "rawModel", label: "Model" },
   { field: "provider", label: "Provider" },
   { field: "requests", label: "Requests", align: "right" },
-  { field: "lastUsed", label: "Last Used", align: "right" },
+  { field: "lastUsed", label: "Last", align: "right" },
 ];
 
 const ENDPOINT_COLUMNS = [
@@ -115,8 +270,10 @@ const ENDPOINT_COLUMNS = [
   { field: "rawModel", label: "Model" },
   { field: "provider", label: "Provider" },
   { field: "requests", label: "Requests", align: "right" },
-  { field: "lastUsed", label: "Last Used", align: "right" },
+  { field: "lastUsed", label: "Last", align: "right" },
 ];
+
+const MIN_ACTIVITY_FLASH_MS = 120;
 
 const TABLE_OPTIONS = [
   { value: "model", label: "Usage by Model" },
@@ -140,10 +297,13 @@ export default function UsageStats({ period: periodProp, setPeriod: setPeriodPro
   const sortBy = searchParams.get("sortBy") || "rawModel";
   const sortOrder = searchParams.get("sortOrder") || "asc";
 
-  const [stats, setStats] = useState(null);
+  const [periodStats, setPeriodStats] = useState(null);
+  const [liveStats, setLiveStats] = useState(null);
+  const [activeProviders, setActiveProviders] = useState([]);
+  // Keep period data stable so live pending/recent updates do not recompute tables and charts.
+  const stats = periodStats;
   const [refreshVersion, setRefreshVersion] = useState(0);
   const [streamStatus, setStreamStatus] = useState("connecting");
-  const activitySnapshotRef = useRef(null);
   const refreshTimerRef = useRef(null);
   const [loading, setLoading] = useState(true);
   const [fetching, setFetching] = useState(false);
@@ -204,7 +364,7 @@ export default function UsageStats({ period: periodProp, setPeriod: setPeriodPro
       .then((data) => {
         if (controller.signal.aborted) return;
         if (data) {
-          setStats((prev) => ({ ...prev, ...data, ...(activitySnapshotRef.current || {}) }));
+          setPeriodStats(data);
         }
       })
       .catch((error) => {
@@ -219,10 +379,18 @@ export default function UsageStats({ period: periodProp, setPeriod: setPeriodPro
     return () => controller.abort();
   }, [period, refreshVersion]);
 
-  // Events originate from the actual provider proxy, never the frontend process.
+  // Events originate from the actual provider proxy (TopRouter backend), never the
+  // frontend process. Keep live activity independent of slower period requests.
   useEffect(() => {
     const es = new EventSource("/api/usage/stream");
-    let activityTimer = null;
+    const visibleUntil = new Map();
+    let timer;
+    let frameId = 0;
+    let queued = null;
+    let lastPendingKey = null;
+    let lastRecentKey = null;
+    let lastErrorProvider = null;
+
     const scheduleRefresh = () => {
       // Throttle rather than debounce: continuous traffic must still update stats.
       if (refreshTimerRef.current) return;
@@ -231,35 +399,114 @@ export default function UsageStats({ period: periodProp, setPeriod: setPeriodPro
         setRefreshVersion((v) => v + 1);
       }, 450);
     };
+
+    const applyLive = () => {
+      frameId = 0;
+      const data = queued;
+      queued = null;
+      if (!data) return;
+
+      const pendingKey = JSON.stringify(data.pending ?? {});
+      const recentKey = JSON.stringify(data.recentRequests ?? []);
+      const errorProvider = data.errorProvider ?? "";
+      const patch = {};
+      if (pendingKey !== lastPendingKey) {
+        lastPendingKey = pendingKey;
+        patch.pending = data.pending;
+      }
+      if (recentKey !== lastRecentKey) {
+        lastRecentKey = recentKey;
+        patch.recentRequests = data.recentRequests;
+      }
+      if (errorProvider !== lastErrorProvider) {
+        lastErrorProvider = errorProvider;
+        patch.errorProvider = errorProvider;
+      }
+      if (Object.keys(patch).length === 0) return;
+      setLiveStats((prev) => ({ ...(prev || {}), ...patch }));
+    };
+
+    const queueLive = (data) => {
+      queued = data;
+      if (!frameId) frameId = requestAnimationFrame(applyLive);
+    };
+
+    // Let a start and stop delivered in the same paint produce one short flash.
+    const showActivity = (active) => {
+      clearTimeout(timer);
+      const now = performance.now();
+      let next = Infinity;
+      for (const id of active) {
+        if (!visibleUntil.has(id)) visibleUntil.set(id, now + MIN_ACTIVITY_FLASH_MS);
+      }
+      for (const [id, until] of visibleUntil) {
+        if (active.has(id)) continue;
+        if (until <= now) visibleUntil.delete(id);
+        else next = Math.min(next, until);
+      }
+      setActiveProviders([...visibleUntil.keys()]);
+      if (next < Infinity) timer = setTimeout(() => showActivity(active), next - now);
+    };
+
     const onActivity = (event) => {
       try {
         const data = JSON.parse(event.data);
-        const activity = {
-          activeRequests: data.activeRequests || [],
-          recentRequests: data.recentRequests || [],
-          errorProvider: data.errorProvider || "",
-          pending: data.pending || {},
-        };
-        activitySnapshotRef.current = activity;
-        if (activityTimer === null) activityTimer = setTimeout(() => {
-          activityTimer = null;
-          setStats(prev => prev ? { ...prev, ...activitySnapshotRef.current } : prev);
-        }, 120);
-      } catch (error) {
-        console.error("[usage] Invalid live activity:", error);
+        if (Array.isArray(data)) {
+          // Provider-id frame: just the set of providers with in-flight requests.
+          if (data.every((id) => typeof id === "string")) showActivity(new Set(data));
+          return;
+        }
+        if (data && typeof data === "object") {
+          // TopRouter backend frame: full live snapshot (activeRequests, recent, pending).
+          const active = new Set((data.activeRequests || [])
+            .map((r) => r?.provider)
+            .filter((id) => typeof id === "string" && id));
+          showActivity(active);
+          queueLive({
+            pending: data.pending || {},
+            recentRequests: data.recentRequests || [],
+            errorProvider: data.errorProvider || "",
+          });
+        }
+      } catch (err) {
+        console.error("[usage] Invalid live activity:", err);
+      }
+    };
+
+    es.onmessage = (e) => {
+      try {
+        queueLive(JSON.parse(e.data));
+      } catch (err) {
+        console.error("[SSE CLIENT] parse error:", err);
       }
     };
     es.addEventListener("activity", onActivity);
     es.addEventListener("usage-updated", scheduleRefresh);
     es.onopen = () => setStreamStatus("live");
-    es.onerror = () => setStreamStatus("reconnecting");
+    es.onerror = () => {
+      setStreamStatus("reconnecting");
+      clearTimeout(timer);
+      if (frameId) {
+        cancelAnimationFrame(frameId);
+        frameId = 0;
+      }
+      queued = null;
+      visibleUntil.clear();
+      setActiveProviders([]);
+      lastPendingKey = "{}";
+      lastErrorProvider = "";
+      setLiveStats((prev) => ({ ...(prev || {}), pending: {}, errorProvider: "" }));
+    };
     const onVisible = () => {
       if (document.visibilityState === "visible") scheduleRefresh();
     };
     document.addEventListener("visibilitychange", onVisible);
+
     return () => {
+      clearTimeout(timer);
       clearTimeout(refreshTimerRef.current);
-      clearTimeout(activityTimer);
+      refreshTimerRef.current = null;
+      if (frameId) cancelAnimationFrame(frameId);
       document.removeEventListener("visibilitychange", onVisible);
       es.removeEventListener("activity", onActivity);
       es.removeEventListener("usage-updated", scheduleRefresh);
@@ -283,7 +530,7 @@ export default function UsageStats({ period: periodProp, setPeriod: setPeriodPro
     if (!stats) return null;
     switch (tableView) {
       case "model": {
-        const pendingMap = stats.pending?.byModel || {};
+        const pendingMap = liveStats?.pending?.byModel || stats.pending?.byModel || {};
         return {
           columns: MODEL_COLUMNS,
           groupedData: buildUsageGroups(stats.byModel, pendingMap, sortBy, sortOrder, "rawModel"),
@@ -291,26 +538,27 @@ export default function UsageStats({ period: periodProp, setPeriod: setPeriodPro
           emptyMessage: "No usage recorded yet.",
           renderSummaryCells: (group) => (
             <>
-              <td className="px-6 py-3 text-text-muted">—</td>
-              <td className="px-6 py-3 text-right">{fmt(group.summary.requests)}</td>
-              <td className="px-6 py-3 text-right text-text-muted whitespace-nowrap">{fmtTime(group.summary.lastUsed)}</td>
+              <td className="px-3 py-2.5 text-text-muted">—</td>
+              <td className="px-3 py-2.5 text-right">{fmt(group.summary.requests)}</td>
+              <td className="px-3 py-2.5 text-right text-text-muted whitespace-nowrap">{fmtTime(group.summary.lastUsed)}</td>
             </>
           ),
           renderDetailCells: (item) => (
             <>
-              <td className={`px-6 py-3 font-medium transition-colors ${item.pending > 0 ? "text-primary" : ""}`}>{item.rawModel}</td>
-              <td className="px-6 py-3"><Badge variant={item.pending > 0 ? "primary" : "neutral"} size="sm">{item.provider}</Badge></td>
-              <td className="px-6 py-3 text-right">{fmt(item.requests)}</td>
-              <td className="px-6 py-3 text-right text-text-muted whitespace-nowrap">{fmtTime(item.lastUsed)}</td>
+              <td title={item.rawModel} className={`px-3 py-2.5 font-medium transition-colors ${item.pending > 0 ? "text-primary" : ""}`}>{item.rawModel}</td>
+              <td className="px-3 py-2.5"><Badge variant={item.pending > 0 ? "primary" : "neutral"} size="sm">{item.provider}</Badge></td>
+              <td className="px-3 py-2.5 text-right">{fmt(item.requests)}</td>
+              <td className="px-3 py-2.5 text-right text-text-muted whitespace-nowrap">{fmtTime(item.lastUsed)}</td>
             </>
           ),
         };
       }
       case "account": {
         const pendingMap = {};
-        if (stats?.pending?.byAccount) {
+        const accountPending = liveStats?.pending?.byAccount || stats.pending?.byAccount;
+        if (accountPending) {
           Object.entries(stats.byAccount || {}).forEach(([accountKey, data]) => {
-            const connPending = stats.pending.byAccount[data.connectionId];
+            const connPending = accountPending[data.connectionId];
             if (connPending) {
               const modelKey = data.provider ? `${data.rawModel} (${data.provider})` : data.rawModel;
               pendingMap[accountKey] = connPending[modelKey] || 0;
@@ -324,19 +572,19 @@ export default function UsageStats({ period: periodProp, setPeriod: setPeriodPro
           emptyMessage: "No account-specific usage recorded yet.",
           renderSummaryCells: (group) => (
             <>
-              <td className="px-6 py-3 text-text-muted">—</td>
-              <td className="px-6 py-3 text-text-muted">—</td>
-              <td className="px-6 py-3 text-right">{fmt(group.summary.requests)}</td>
-              <td className="px-6 py-3 text-right text-text-muted whitespace-nowrap">{fmtTime(group.summary.lastUsed)}</td>
+              <td className="px-3 py-2.5 text-text-muted">—</td>
+              <td className="px-3 py-2.5 text-text-muted">—</td>
+              <td className="px-3 py-2.5 text-right">{fmt(group.summary.requests)}</td>
+              <td className="px-3 py-2.5 text-right text-text-muted whitespace-nowrap">{fmtTime(group.summary.lastUsed)}</td>
             </>
           ),
           renderDetailCells: (item) => (
             <>
-              <td className={`px-6 py-3 font-medium transition-colors ${item.pending > 0 ? "text-primary" : ""}`}>{item.accountName || `Account ${item.connectionId?.slice(0, 8)}...`}</td>
-              <td className={`px-6 py-3 font-medium transition-colors ${item.pending > 0 ? "text-primary" : ""}`}>{item.rawModel}</td>
-              <td className="px-6 py-3"><Badge variant={item.pending > 0 ? "primary" : "neutral"} size="sm">{item.provider}</Badge></td>
-              <td className="px-6 py-3 text-right">{fmt(item.requests)}</td>
-              <td className="px-6 py-3 text-right text-text-muted whitespace-nowrap">{fmtTime(item.lastUsed)}</td>
+              <td title={item.accountName || `Account ${item.connectionId?.slice(0, 8)}...`} className={`px-3 py-2.5 font-medium transition-colors ${item.pending > 0 ? "text-primary" : ""}`}>{item.accountName || `Account ${item.connectionId?.slice(0, 8)}...`}</td>
+              <td title={item.rawModel} className={`px-3 py-2.5 font-medium transition-colors ${item.pending > 0 ? "text-primary" : ""}`}>{item.rawModel}</td>
+              <td className="px-3 py-2.5"><Badge variant={item.pending > 0 ? "primary" : "neutral"} size="sm">{item.provider}</Badge></td>
+              <td className="px-3 py-2.5 text-right">{fmt(item.requests)}</td>
+              <td className="px-3 py-2.5 text-right text-text-muted whitespace-nowrap">{fmtTime(item.lastUsed)}</td>
             </>
           ),
         };
@@ -349,19 +597,19 @@ export default function UsageStats({ period: periodProp, setPeriod: setPeriodPro
           emptyMessage: "No API key usage recorded yet.",
           renderSummaryCells: (group) => (
             <>
-              <td className="px-6 py-3 text-text-muted">—</td>
-              <td className="px-6 py-3 text-text-muted">—</td>
-              <td className="px-6 py-3 text-right">{fmt(group.summary.requests)}</td>
-              <td className="px-6 py-3 text-right text-text-muted whitespace-nowrap">{fmtTime(group.summary.lastUsed)}</td>
+              <td className="px-3 py-2.5 text-text-muted">—</td>
+              <td className="px-3 py-2.5 text-text-muted">—</td>
+              <td className="px-3 py-2.5 text-right">{fmt(group.summary.requests)}</td>
+              <td className="px-3 py-2.5 text-right text-text-muted whitespace-nowrap">{fmtTime(group.summary.lastUsed)}</td>
             </>
           ),
           renderDetailCells: (item) => (
             <>
-              <td className="px-6 py-3 font-medium">{item.keyName}</td>
-              <td className="px-6 py-3">{item.rawModel}</td>
-              <td className="px-6 py-3"><Badge variant="neutral" size="sm">{item.provider}</Badge></td>
-              <td className="px-6 py-3 text-right">{fmt(item.requests)}</td>
-              <td className="px-6 py-3 text-right text-text-muted whitespace-nowrap">{fmtTime(item.lastUsed)}</td>
+              <td title={item.apiKeyMasked || item.keyName} className="px-3 py-2.5 font-medium font-mono text-xs">{item.apiKeyMasked || item.keyName}</td>
+              <td title={item.rawModel} className="px-3 py-2.5">{item.rawModel}</td>
+              <td className="px-3 py-2.5"><Badge variant="neutral" size="sm">{item.provider}</Badge></td>
+              <td className="px-3 py-2.5 text-right">{fmt(item.requests)}</td>
+              <td className="px-3 py-2.5 text-right text-text-muted whitespace-nowrap">{fmtTime(item.lastUsed)}</td>
             </>
           ),
         };
@@ -375,27 +623,54 @@ export default function UsageStats({ period: periodProp, setPeriod: setPeriodPro
           emptyMessage: "No endpoint usage recorded yet.",
           renderSummaryCells: (group) => (
             <>
-              <td className="px-6 py-3 text-text-muted">—</td>
-              <td className="px-6 py-3 text-text-muted">—</td>
-              <td className="px-6 py-3 text-right">{fmt(group.summary.requests)}</td>
-              <td className="px-6 py-3 text-right text-text-muted whitespace-nowrap">{fmtTime(group.summary.lastUsed)}</td>
+              <td className="px-3 py-2.5 text-text-muted">—</td>
+              <td className="px-3 py-2.5 text-text-muted">—</td>
+              <td className="px-3 py-2.5 text-right">{fmt(group.summary.requests)}</td>
+              <td className="px-3 py-2.5 text-right text-text-muted whitespace-nowrap">{fmtTime(group.summary.lastUsed)}</td>
             </>
           ),
           renderDetailCells: (item) => (
             <>
-              <td className="px-6 py-3 font-medium font-mono text-sm">{item.endpoint}</td>
-              <td className="px-6 py-3">{item.rawModel}</td>
-              <td className="px-6 py-3"><Badge variant="neutral" size="sm">{item.provider}</Badge></td>
-              <td className="px-6 py-3 text-right">{fmt(item.requests)}</td>
-              <td className="px-6 py-3 text-right text-text-muted whitespace-nowrap">{fmtTime(item.lastUsed)}</td>
+              <td title={item.endpoint} className="px-3 py-2.5 font-medium font-mono text-sm">{item.endpoint}</td>
+              <td title={item.rawModel} className="px-3 py-2.5">{item.rawModel}</td>
+              <td className="px-3 py-2.5"><Badge variant="neutral" size="sm">{item.provider}</Badge></td>
+              <td className="px-3 py-2.5 text-right">{fmt(item.requests)}</td>
+              <td className="px-3 py-2.5 text-right text-text-muted whitespace-nowrap">{fmtTime(item.lastUsed)}</td>
             </>
           ),
         };
       }
     }
-  }, [stats, tableView, sortBy, sortOrder]);
+  }, [stats, liveStats?.pending, tableView, sortBy, sortOrder]);
 
-  if (!stats && !loading) return <div className="text-text-muted">Failed to load usage statistics.</div>;
+  const livePanel = (
+    <div className="grid min-w-0 grid-cols-1 items-stretch gap-2 lg:grid-cols-[minmax(0,2fr)_minmax(280px,1fr)]">
+      <div className="relative min-w-0">
+        <MemoProviderTopology
+          providers={providers}
+          activeProviders={activeProviders}
+          errorProvider={liveStats?.errorProvider ?? periodStats?.errorProvider ?? ""}
+        />
+        <span className="pointer-events-none absolute bottom-3 right-3 rounded-full lg-inset px-2 py-1 text-[10px] font-medium text-text-muted" title="Provider activity status">
+          {streamStatus === "live" ? "● Live" : "○ Reconnecting"}
+        </span>
+      </div>
+      <RecentRequests requests={liveStats?.recentRequests ?? periodStats?.recentRequests ?? []} />
+    </div>
+  );
+
+  if (loading && !stats) {
+    return <UsageStatsSkeleton />;
+  }
+
+  if (!stats && !loading) {
+    return (
+      <div className="flex min-w-0 flex-col gap-6">
+        <div className="text-text-muted">Failed to load usage statistics.</div>
+        {livePanel}
+      </div>
+    );
+  }
 
   const spinner = (
     <div className="flex items-center justify-center py-12 text-text-muted">
@@ -408,13 +683,13 @@ export default function UsageStats({ period: periodProp, setPeriod: setPeriodPro
       {/* Period selector (hidden when controlled by parent) */}
       {!hidePeriodSelector && (
         <div className="flex w-full items-center gap-2 sm:w-auto sm:self-end">
-          <div className="grid flex-1 grid-cols-5 items-center gap-1 rounded-lg border border-border bg-bg-subtle p-1 sm:flex sm:flex-none">
+          <div className="grid flex-1 grid-cols-5 items-center gap-1 rounded-full lg-inset p-1 sm:flex sm:flex-none">
             {PERIODS.map((p) => (
               <button
                 key={p.value}
                 onClick={() => setPeriod(p.value)}
                 disabled={fetching}
-                className={`rounded-md px-3 py-1 text-sm font-medium transition-colors ${period === p.value ? "bg-primary text-white shadow-sm" : "text-text-muted hover:bg-bg-hover hover:text-text"}`}
+                className={`rounded-full px-3 py-1 text-sm font-medium transition-colors ${period === p.value ? "bg-[#e56a4a] text-white shadow-sm" : "text-text-muted hover:bg-surface-2 hover:text-text-main"}`}
               >
                 {p.label}
               </button>
@@ -430,25 +705,10 @@ export default function UsageStats({ period: periodProp, setPeriod: setPeriodPro
       {loading ? spinner : <OverviewCards stats={stats} />}
 
       {/* Provider topology + Recent Requests */}
-      {loading ? spinner : (
-        <div className="grid min-w-0 grid-cols-1 items-stretch gap-2 lg:grid-cols-[minmax(0,2fr)_minmax(280px,1fr)]">
-          <div className="relative min-w-0">
-            <ProviderTopology
-              providers={providers}
-              activeRequests={stats.activeRequests || []}
-              lastProvider={stats.recentRequests?.[0]?.provider || ""}
-              errorProvider={stats.errorProvider || ""}
-            />
-            <span className="pointer-events-none absolute bottom-3 right-3 rounded-md border border-border bg-bg/90 px-2 py-1 text-[10px] font-medium text-text-muted" title="Provider activity status">
-              {streamStatus === "live" ? "● Live" : "○ Reconnecting"}
-            </span>
-          </div>
-          <RecentRequests requests={stats.recentRequests || []} />
-        </div>
-      )}
+      {loading && !providers.length ? spinner : livePanel}
 
       {/* Token / Cost chart - sync period */}
-      {loading ? spinner : <UsageChart period={period} refreshKey={refreshVersion} />}
+      {loading ? spinner : <MemoUsageChart period={period} refreshKey={refreshVersion} />}
 
       {/* Table with dropdown selector */}
       <div className="flex flex-col gap-3">
@@ -456,23 +716,22 @@ export default function UsageStats({ period: periodProp, setPeriod: setPeriodPro
           <select
             value={tableView}
             onChange={(e) => setTableView(e.target.value)}
-            className="w-full rounded-lg border border-border bg-surface px-3 py-1.5 text-sm font-medium text-text-main focus:outline-none focus:ring-2 focus:ring-primary/50 sm:w-auto"
-            style={{ colorScheme: 'auto' }}
+            className="h-9 w-full cursor-pointer rounded-full px-3 text-sm font-medium text-text-main lg-inset outline-none transition-colors hover:bg-black/5 focus:ring-2 focus:ring-primary/30 dark:hover:bg-white/10 sm:w-auto"
           >
             {TABLE_OPTIONS.map((opt) => (
               <option key={opt.value} value={opt.value}>{opt.label}</option>
             ))}
           </select>
-          <div className="grid grid-cols-2 items-center gap-1 rounded-lg border border-border bg-bg-subtle p-1 sm:flex">
+          <div className="grid grid-cols-2 items-center gap-1 rounded-full lg-inset p-1 sm:flex">
             <button
               onClick={() => setViewMode("costs")}
-              className={`px-3 py-1 rounded-md text-sm font-medium transition-colors ${viewMode === "costs" ? "bg-primary text-white shadow-sm" : "text-text-muted hover:text-text hover:bg-bg-hover"}`}
+              className={`px-3 py-1 rounded-full text-sm font-medium transition-colors ${viewMode === "costs" ? "bg-primary text-white shadow-sm" : "text-text-muted hover:text-text-main hover:bg-surface-2"}`}
             >
               Costs
             </button>
             <button
               onClick={() => setViewMode("tokens")}
-              className={`px-3 py-1 rounded-md text-sm font-medium transition-colors ${viewMode === "tokens" ? "bg-primary text-white shadow-sm" : "text-text-muted hover:text-text hover:bg-bg-hover"}`}
+              className={`px-3 py-1 rounded-full text-sm font-medium transition-colors ${viewMode === "tokens" ? "bg-primary text-white shadow-sm" : "text-text-muted hover:text-text-main hover:bg-surface-2"}`}
             >
               Tokens
             </button>

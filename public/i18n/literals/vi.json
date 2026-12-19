@@ -137,7 +137,7 @@
   "Password updated successfully": "Đã cập nhật mật khẩu thành công",
   "Passwords do not match": "Mật khẩu không khớp",
   "Routing Strategy": "Chiến lược định tuyến",
-  "Round Robin": "Vòng tròn",
+  "Round Robin": "Round Robin",
   "Cycle through accounts to distribute load": "Luân phiên qua các tài khoản để phân phối tải",
   "Sticky Limit": "Giới hạn dính",
   "Calls per account before switching": "Số lần gọi mỗi tài khoản trước khi chuyển",

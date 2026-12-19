@@ -74,6 +74,13 @@ export const TABLES = {
       machineId: "TEXT",
       isActive: "INTEGER DEFAULT 1",
       createdAt: "TEXT NOT NULL",
+      // Upstream 9Router per-key note, usage limit (USD or tokens per reset
+      // period) and expiry; null = none. Added by migration 011.
+      note: "TEXT",
+      limitType: "TEXT",
+      limitValue: "REAL",
+      limitReset: "TEXT",
+      expiresAt: "TEXT",
     },
     indexes: ["CREATE INDEX IF NOT EXISTS idx_ak_key ON apiKeys(key)",
       "CREATE UNIQUE INDEX IF NOT EXISTS idx_ak_keyhash ON apiKeys(keyHash)"],
@@ -160,6 +167,8 @@ usageHistory: {
         "CREATE INDEX IF NOT EXISTS idx_uh_ts_provider ON usageHistory(timestamp DESC, provider)",
         "CREATE INDEX IF NOT EXISTS idx_uh_ts_model ON usageHistory(timestamp DESC, model)",
         "CREATE INDEX IF NOT EXISTS idx_uh_ts_conn ON usageHistory(timestamp DESC, connectionId)",
+        // Per-key period usage (key limits); see migration 011.
+        "CREATE INDEX IF NOT EXISTS idx_uh_key_ts ON usageHistory(apiKey, timestamp)",
       ],
     },
   usageDaily: {

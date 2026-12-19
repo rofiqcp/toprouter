@@ -62,6 +62,21 @@ function validatePromptConfig(config) {
 export async function PATCH(request) {
   try {
     const body = await request.json();
+    if (body.customPromptConfig !== undefined) {
+      const error = validatePromptConfig(body.customPromptConfig);
+      if (error) return NextResponse.json({ error }, { status: 400 });
+      const { active, presets } = body.customPromptConfig;
+      body.customPromptConfig = {
+        active,
+        presets: presets.map(({ name, system, pairs }) => ({
+          name, system, pairs: pairs.map(({ user, assistant }) => ({ user, assistant })),
+        })),
+      };
+    }
+    if ((body.customPromptEnabled !== undefined && typeof body.customPromptEnabled !== "boolean") ||
+        (body.customPrompt !== undefined && typeof body.customPrompt !== "string")) {
+      return NextResponse.json({ error: "Invalid custom prompt settings" }, { status: 400 });
+    }
 
     if (body.customPromptConfig !== undefined) {
       const error = validatePromptConfig(body.customPromptConfig);

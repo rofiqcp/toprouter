@@ -203,7 +203,8 @@ export default function EditConnectionModal({ isOpen, connection, proxyPools, on
           apiVersion: azureData.apiVersion,
           deployment: azureData.deployment,
           deploymentMode: azureData.deploymentMode,
-          ...(azureData.deploymentMode === "pool" ? { enabledModels: azurePool } : connection.providerSpecificData?.deploymentMode === "pool" ? { enabledModels: [] } : {}),
+          ...(azureData.deploymentMode === "pool" ? { enabledModels: azurePool } : {}),
+          ...(azureData.deploymentMode === "fixed" && connection.providerSpecificData?.deploymentMode === "pool" ? { enabledModels: [] } : {}),
           organization: azureData.organization,
         };
       }
@@ -384,7 +385,11 @@ export default function EditConnectionModal({ isOpen, connection, proxyPools, on
             <Button onClick={handleTest} variant="secondary" disabled={testing}>
               {testing ? "Testing..." : "Test Connection"}
             </Button>
-            {isOAuth && onReconnect && <Button onClick={() => onReconnect(connection)} variant="secondary" disabled={saving}>Reconnect</Button>}
+            {isOAuth && onReconnect && (
+              <Button onClick={() => onReconnect(connection)} variant="secondary" icon="sync" disabled={saving}>
+                Reconnect
+              </Button>
+            )}
             {testResult && (
               <Badge variant={testResult === "success" ? "success" : "error"}>
                 {testResult === "success" ? "Valid" : "Failed"}
@@ -419,5 +424,6 @@ EditConnectionModal.propTypes = {
   })),
   onSave: PropTypes.func.isRequired,
   onClose: PropTypes.func.isRequired,
+  /** Re-runs the provider's OAuth login and refreshes this connection's tokens in place */
   onReconnect: PropTypes.func,
 };

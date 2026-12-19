@@ -4,6 +4,14 @@ import { getDatabase } from "./driver.js";
 import { encryptConnectionData } from "./credentialVault.js";
 import { stringifyJson, parseJson } from "./helpers/jsonCol.js";
 import { keyAccessFromColumns, keyAccessToColumns, validateKeyAccessInput } from "../../shared/utils/keyAccess.js";
+import { validateKeyLimitInput } from "../../shared/utils/keyLimits.js";
+
+// pg returns the unquoted limit columns in lowercase (see queryResults COLUMN_MAP).
+function apiKeyLimitFromRow(r) {
+  const type = r.limitType ?? r.limittype;
+  const value = Number(r.limitValue ?? r.limitvalue);
+  return type && value > 0 ? { type, value, reset: (r.limitReset ?? r.limitreset) || "never" } : null;
+}
 
 // Settings
 export {
@@ -33,7 +41,7 @@ export {
 // API keys
 export {
   getApiKeys, getApiKeyById, getApiKeyByKey, createApiKey, updateApiKey, rotateApiKey, deleteApiKey, validateApiKey,
-  validateOAuthAccessToken, validateStaticApiKey,
+  validateOAuthAccessToken, validateStaticApiKey, getApiKeyPeriodUsage,
 } from "./repos/apiKeysRepo.js";
 
 // OAuth clients (TopRouter as Device Authorization Server)
@@ -71,7 +79,7 @@ export {
 
 // Usage
 export {
-  statsEmitter, trackPendingRequest, getActiveRequests,
+  statsEmitter, trackPendingRequest, getActiveRequests, getActiveProviders,
   saveRequestUsage, getUsageHistory, getUsageStats, getChartData,
   appendRequestLog, getRecentLogs,
 } from "./repos/usageRepo.js";
@@ -91,7 +99,7 @@ export async function exportDb() {
     providerConnections: (await db.query("SELECT * FROM providerconnections").then(resultRows)).map((r) => ({ ...parseJson(r.data, {}), id: r.id, provider: r.provider, authType: r.authType, name: r.name, email: r.email, priority: r.priority, isActive: r.isActive === 1, createdAt: r.createdAt, updatedAt: r.updatedAt })),
     providerNodes: (await db.query("SELECT * FROM providernodes").then(resultRows)).map((r) => ({ ...parseJson(r.data, {}), id: r.id, type: r.type, name: r.name, createdAt: r.createdAt, updatedAt: r.updatedAt })),
     proxyPools: (await db.query("SELECT * FROM proxypools").then(resultRows)).map((r) => ({ ...parseJson(r.data, {}), id: r.id, isActive: r.isActive === 1, testStatus: r.testStatus, createdAt: r.createdAt, updatedAt: r.updatedAt })),
-    apiKeys: (await db.query("SELECT * FROM apikeys").then(resultRows)).map((r) => ({ id: r.id, key: r.key, keyHash: r.keyHash, keyLast4: r.keyLast4, policy: parseJson(r.policy, r.policy), access: keyAccessFromColumns(r.accessRestricted, r.accessAllow), name: r.name, machineId: r.machineId, isActive: r.isActive === 1 || r.isActive === true, createdAt: r.createdAt })),
+    apiKeys: (await db.query("SELECT * FROM apikeys").then(resultRows)).map((r) => ({ id: r.id, key: r.key, keyHash: r.keyHash, keyLast4: r.keyLast4, policy: parseJson(r.policy, r.policy), access: keyAccessFromColumns(r.accessRestricted, r.accessAllow), name: r.name, note: r.note || null, limit: apiKeyLimitFromRow(r), expiresAt: (r.expiresAt ?? r.expiresat) || null, machineId: r.machineId, isActive: r.isActive === 1 || r.isActive === true, createdAt: r.createdAt })),
     combos: (await db.query(`SELECT * FROM combos`).then(resultRows)).map((r) => ({ id: r.id, name: r.name, kind: r.kind, models: parseJson(r.models, []), tokenLimits: r.context_limit || r.output_limit ? { ...(r.context_limit ? {contextWindow: r.context_limit} : {}), ...(r.output_limit ? {maxOutput: r.output_limit} : {}) } : null, createdAt: r.createdAt, updatedAt: r.updatedAt })),
     modelAliases: {},
     customModels: [],
@@ -161,9 +169,14 @@ export async function importDb(payload) {
       const access = Object.hasOwn(k, "access") ? validateKeyAccessInput(k.access) : { ok: true, value: undefined };
       if (!access.ok) throw new Error(access.error);
       const accessCols = keyAccessToColumns(access.value);
+      // Upstream note / limit / expiry; backups from older versions have none.
+      const limits = validateKeyLimitInput({ limit: k.limit ?? null, expiresAt: k.expiresAt ?? null });
+      if (!limits.ok) throw new Error(`apiKeys ${k.id}: ${limits.error}`);
+      const limit = limits.value.limit;
       await tx.query(
-        "INSERT INTO apikeys(id, key, keyHash, keyLast4, name, machineId, isActive, createdAt, policy, accessRestricted, accessAllow) VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) ON CONFLICT (id) DO UPDATE SET key = EXCLUDED.key, keyhash = EXCLUDED.keyhash, keylast4 = EXCLUDED.keylast4, name = EXCLUDED.name, machineid = EXCLUDED.machineid, isactive = EXCLUDED.isactive, createdat = EXCLUDED.createdat, policy = EXCLUDED.policy, accessrestricted = EXCLUDED.accessrestricted, accessallow = EXCLUDED.accessallow",
-        [k.id, k.key, keyHash, k.keyLast4 || null, k.name || null, k.machineId || null, k.isActive === false ? 0 : 1, k.createdAt || new Date().toISOString(), k.policy == null ? null : stringifyJson(k.policy), accessCols.accessRestricted, accessCols.accessAllow]
+        "INSERT INTO apikeys(id, key, keyHash, keyLast4, name, machineId, isActive, createdAt, policy, accessRestricted, accessAllow, note, limitType, limitValue, limitReset, expiresAt) VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) ON CONFLICT (id) DO UPDATE SET key = EXCLUDED.key, keyhash = EXCLUDED.keyhash, keylast4 = EXCLUDED.keylast4, name = EXCLUDED.name, machineid = EXCLUDED.machineid, isactive = EXCLUDED.isactive, createdat = EXCLUDED.createdat, policy = EXCLUDED.policy, accessrestricted = EXCLUDED.accessrestricted, accessallow = EXCLUDED.accessallow, note = EXCLUDED.note, limittype = EXCLUDED.limittype, limitvalue = EXCLUDED.limitvalue, limitreset = EXCLUDED.limitreset, expiresat = EXCLUDED.expiresat",
+        [k.id, k.key, keyHash, k.keyLast4 || null, k.name || null, k.machineId || null, k.isActive === false ? 0 : 1, k.createdAt || new Date().toISOString(), k.policy == null ? null : stringifyJson(k.policy), accessCols.accessRestricted, accessCols.accessAllow,
+          typeof k.note === "string" && k.note.trim() ? k.note.trim() : null, limit?.type ?? null, limit?.value ?? null, limit?.reset ?? null, limits.value.expiresAt ?? null]
       );
     }
     for (const c of payload.combos || []) {

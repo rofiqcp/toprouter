@@ -194,17 +194,35 @@ export async function assertPublicUrlResolved(rawUrl) {
   }
 }
 
+// True when the URL's origin is one the caller vouches for (an admin/deployment
+// configured endpoint, e.g. a self-hosted SearXNG on loopback or a private
+// Docker network). Such origins skip the public-only rule; nothing else does.
+function isTrustedOrigin(rawUrl, trustedOrigins) {
+  if (!trustedOrigins.length) return false;
+  try {
+    return trustedOrigins.includes(new URL(rawUrl).origin);
+  } catch {
+    return false;
+  }
+}
+
 // fetch() with SSRF-safe manual redirect handling: each hop's target is
 // re-validated through assertPublicUrlResolved before being followed, so a
 // validated public URL can't 30x its way to an internal target. Bounded to
 // maxRedirects hops (fetch's own default following behavior has no bound
 // relevant here since we never let it auto-follow).
+//
+// trustedOrigins exempts deployment-configured endpoints (which may be internal)
+// from the public-only rule; every other hop — including a redirect out of a
+// trusted origin — still goes through the full guard. TopRouter is stricter
+// than upstream: only http(s) URLs without credentials that stay on the
+// initial (trusted) origin are exempt.
 export async function fetchPublic(url, init = {}, { maxRedirects = 5, trustedOrigins = [] } = {}) {
   const initial = new URL(url);
   const trusted = (target) => {
     const u = new URL(target);
     return ["http:", "https:"].includes(u.protocol) && !u.username && !u.password &&
-      u.origin === initial.origin && trustedOrigins.includes(u.origin);
+      u.origin === initial.origin && isTrustedOrigin(target, trustedOrigins);
   };
   const assertAllowed = target => trusted(target) ? Promise.resolve() : assertPublicUrlResolved(target);
   await assertAllowed(url);

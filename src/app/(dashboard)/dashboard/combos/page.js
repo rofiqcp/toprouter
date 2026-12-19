@@ -11,6 +11,7 @@ import { isOpenAICompatibleProvider, isAnthropicCompatibleProvider } from "@/sha
 import CooldownSettings from "./CooldownSettings";
 import { getProviderModels } from "open-sse/config/providerModels.js";
 import { getProvidersByKind } from "@/shared/constants/providers";
+import { translate } from "@/i18n/runtime";
 
 const EMPTY_STRATEGY = {};
 
@@ -171,7 +172,7 @@ export default function CombosPage() {
         setShowCreateModal(false);
       } else {
         const err = await res.json();
-        alert(err.error || "Failed to create combo");
+        alert(err.error || translate("Failed to create combo"));
       }
     } catch (error) {
       alert("Could not confirm creation. Check your connection and refresh before retrying.");
@@ -190,7 +191,7 @@ export default function CombosPage() {
         setEditingCombo(null);
       } else {
         const err = await res.json();
-        alert(err.error || "Failed to update combo");
+        alert(err.error || translate("Failed to update combo"));
       }
     } catch (error) {
       alert("Could not confirm changes. Your draft is still open.");
@@ -200,7 +201,7 @@ export default function CombosPage() {
   const handleDelete = useCallback(async (id) => {
     setConfirmState({
       title: "Delete Combo",
-      message: "Delete this combo?",
+      message: translate("Delete this combo?"),
       onConfirm: async () => {
         setConfirmState(null);
         try {
@@ -262,14 +263,22 @@ export default function CombosPage() {
       {/* Header */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="min-w-0">
-          <p className="text-sm text-text-muted mt-1">
-            Group models under one name, then pick a strategy per combo:
+          <p className="text-sm text-text-muted">
+            Group models under one name, then pick a strategy per combo.
           </p>
-          <ul className="text-sm text-text-muted mt-2 flex flex-col gap-1">
-            <li><span className="font-medium text-text-main">Fallback</span> — tries models in order (next on failure)</li>
-            <li><span className="font-medium text-text-main">Round Robin</span> — rotates models across requests to spread load</li>
-            <li><span className="font-medium text-text-main">Fusion</span> — queries all models in parallel, then a judge synthesizes one answer. Best quality, but costs the most: every request bills all panel models + the judge (N+1 calls)</li>
-          </ul>
+          <details className="relative mt-2">
+            <summary className="inline-flex cursor-pointer list-none items-center gap-1 rounded-full px-2 py-1 text-xs text-text-muted transition-colors hover:bg-surface-2 hover:text-text-main marker:content-none">
+              <span className="material-symbols-outlined text-[14px]">info</span>
+              Strategy guide
+            </summary>
+            <div className="absolute left-0 top-full z-50 mt-2 w-[min(22rem,calc(100vw-2rem))] rounded-[14px] border border-border bg-surface p-3 text-xs leading-relaxed shadow-[var(--lg-shadow)]">
+              <dl className="flex flex-col gap-2 text-text-muted">
+                <div><dt className="font-semibold text-text-main">Fallback</dt><dd>Tries models in order; next on failure.</dd></div>
+                <div><dt className="font-semibold text-text-main">Round Robin</dt><dd>Rotates models across requests to spread load.</dd></div>
+                <div><dt className="font-semibold text-text-main">Fusion</dt><dd>All models in parallel plus a judge that synthesizes one answer; best quality, highest cost (every request bills all panel models + the judge, N+1 calls).</dd></div>
+              </dl>
+            </div>
+          </details>
         </div>
         <Button icon="add" onClick={() => setShowCreateModal(true)} onPointerEnter={loadEditor} className="w-full sm:w-auto whitespace-nowrap">
           Create Combo
@@ -402,7 +411,7 @@ const ComboCard = memo(function ComboCard({ combo, getCaps, ready, copied, onCop
                 ))
               )}
               {combo.models.length > 3 && (
-                <span className="text-[10px] text-text-muted">+{combo.models.length - 3} more</span>
+                <span className="text-[10px] text-text-muted">+{combo.models.length - 3} {translate("more")}</span>
               )}
             </div>
             {/* Fusion: judge picker (Auto = first model) */}
@@ -575,7 +584,7 @@ function CapacityAdapterCap({ cap, entry, onChange, activeProviders, getCaps }) 
           <Toggle
             checked={enabled}
             onChange={(v) => patch({ enabled: v })}
-            aria-label={`Enable ${cap.label} adapter`}
+            aria-label={`${translate("Enable")} ${cap.label} ${translate("adapter")}`}
           />
           <div className="size-8 rounded-lg bg-primary/10 flex items-center justify-center shrink-0">
             <span className="material-symbols-outlined text-primary text-[18px]">{cap.icon}</span>
@@ -632,7 +641,7 @@ function CapacityAdapterCap({ cap, entry, onChange, activeProviders, getCaps }) 
             size="sm"
             onClick={() => setShowModelSelect(true)}
             disabled={!enabled}
-            title={`Add ${cap.label} model`}
+            title={`${translate("Add")} ${cap.label} ${translate("model")}`}
           >
             Add Model
           </Button>

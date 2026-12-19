@@ -58,6 +58,24 @@ const parseGeminiCliModels = (data) => {
   return [];
 };
 
+// Antigravity's object map carries per-model limits/capabilities; drop internal,
+// disabled and tab-completion entries (upstream 9Router parser).
+const parseAntigravityModels = (data) => {
+  if (!data?.models || typeof data.models !== "object" || Array.isArray(data.models)) {
+    return parseGeminiCliModels(data);
+  }
+  return Object.entries(data.models)
+    .filter(([id, info]) => !info?.isInternal && !id.includes("-disabled") && !id.startsWith("tab_"))
+    .map(([id, info]) => ({
+      id,
+      name: info?.displayName || id,
+      contextLength: info?.maxTokens,
+      maxOutputTokens: info?.maxOutputTokens,
+      isVL: !!info?.supportsImages,
+      isReasoning: !!info?.supportsThinking,
+    }));
+};
+
 const appendCodexReviewModels = (models) => models.flatMap((model) => {
   const id = model?.id || model?.slug || model?.model || model?.name;
   if (!id) return [];
@@ -185,6 +203,9 @@ const PROVIDER_MODELS_CONFIG = {
     })
   },
   antigravity: {
+    // Live per-account catalog. fetchAvailableModels returns an object map
+    // { models: { "<id>": { displayName, maxTokens, ... } } }.
+    // Requires the Hub client fingerprint headers, otherwise Google returns 403.
     customResolver: async (connection) => {
       if (!isUnofficialAntigravityProxyEnabled()) {
         return {
@@ -207,6 +228,8 @@ const PROVIDER_MODELS_CONFIG = {
               "Content-Type": "application/json",
               "Authorization": `Bearer ${token}`,
               "User-Agent": ANTIGRAVITY_IDE_USER_AGENT,
+              "X-Client-Name": "antigravity",
+              "X-Client-Version": ANTIGRAVITY_IDE_VERSION,
             },
             body: JSON.stringify(project ? { project } : {}),
             signal: AbortSignal.timeout(12000),
@@ -218,7 +241,7 @@ const PROVIDER_MODELS_CONFIG = {
             strictProxy: proxy.strictProxy === true,
           });
         },
-        parseFn: parseGeminiCliModels,
+        parseFn: parseAntigravityModels,
         errorLabel: "Failed to fetch Antigravity models",
       });
       const result = await resolveLive(connection);

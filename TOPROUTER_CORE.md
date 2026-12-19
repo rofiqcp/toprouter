@@ -49,9 +49,9 @@ TopRouter adalah pengembangan 9Router yang tetap mengikuti rilis upstream resmi 
 ## 5. Baseline integrasi
 
 - Checkpoint fitur TopRouter: `2f45d413b3527ee57e37af4019fe895cf5c6f21b` (18 Desember 2026).
-- Baseline perbandingan upstream: 9Router v0.5.123 (`5ae63d22847e07042e235b40e1d926b65e509013`).
-- Target audit: 9Router v0.6.3 (`44e0aa4ffabc1ea8665b12a5de2a5bfb127a9cfd`).
-- Arsip diff pada sirobo: `/home/sirobo/toprouter-diff/20261218-v0.6.3/`.
+- Upstream terintegrasi penuh: 9Router v0.6.3 (`44e0aa4ffabc1ea8665b12a5de2a5bfb127a9cfd`), 19 Desember 2026; TopRouter versi 0.6.3. Baseline sebelumnya: v0.5.123 (`5ae63d22847e07042e235b40e1d926b65e509013`).
+- Laporan dan matriks file: `TOPROUTER_UPSTREAM_SYNC_v0.6.3_20261219.md`, `TOPROUTER_UPSTREAM_SYNC_v0.6.3_matrix.tsv`. Diff dapat dibuat ulang dari tag `v0.5.123`, `v0.6.3` (remote `upstream`) dan `rollback/pre-9router-v0.6.3-full-20261219`.
+- Sinkronisasi berikutnya memakai v0.6.3 sebagai baseline upstream.
 - Rilis upstream berikutnya tetap harus diikuti; referensi di atas adalah titik awal, bukan batas versi.
 
 Kontrak ini merupakan acuan utama TopRouter. Instruksi atau dokumentasi upstream lama yang bertentangan dengan kontrak ini harus disesuaikan sebelum perubahan diterapkan.

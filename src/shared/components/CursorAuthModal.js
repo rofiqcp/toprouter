@@ -11,6 +11,8 @@ import { Modal, Button, Input } from "@/shared/components";
 export default function CursorAuthModal({ isOpen, onSuccess, onClose }) {
   const [accessToken, setAccessToken] = useState("");
   const [machineId, setMachineId] = useState("");
+  const [refreshToken, setRefreshToken] = useState("");
+  const [dpopJwk, setDpopJwk] = useState(null);
   const [error, setError] = useState(null);
   const [importing, setImporting] = useState(false);
   const [autoDetecting, setAutoDetecting] = useState(false);
@@ -37,6 +39,8 @@ export default function CursorAuthModal({ isOpen, onSuccess, onClose }) {
       if (data.found) {
         setAccessToken(data.accessToken);
         setMachineId(data.machineId);
+        setRefreshToken(data.refreshToken || "");
+        setDpopJwk(data.dpopJwk || null);
         setAutoDetected(true);
       } else if (data.windowsManual) {
         setWindowsManual(true);
@@ -81,6 +85,8 @@ export default function CursorAuthModal({ isOpen, onSuccess, onClose }) {
         body: JSON.stringify({
           accessToken: accessToken.trim(),
           machineId: machineId.trim(),
+          ...(refreshToken ? { refreshToken } : {}),
+          ...(dpopJwk ? { dpopJwk } : {}),
         }),
       });
 
@@ -141,7 +147,7 @@ export default function CursorAuthModal({ isOpen, onSuccess, onClose }) {
                     Could not read Cursor database automatically.
                   </p>
                 </div>
-                <p className="text-xs text-amber-700 dark:text-amber-300">
+                <p className="text-xs text-amber-600 dark:text-amber-300">
                   Open Cursor on the TopRouter host, then retry, or enter your own credentials manually.
                 </p>
                 {localHost && <Button onClick={runAutoDetect} variant="outline" fullWidth>Retry local detection</Button>}

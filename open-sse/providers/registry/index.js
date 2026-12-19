@@ -178,6 +178,8 @@ import topDeapi from "./deapi.js";
 import qwenCli from "./qwen-cli.js";
 import codebuddy from "./codebuddy.js";
 
+import p160 from "./google-ai-plan.js";
+import p161 from "./chatgpt.js";
 export default [
   desearch,
   p0,
@@ -355,4 +357,6 @@ export default [
   topDeapi,
   qwenCli,
   codebuddy,
+  p160,
+  p161,
 ];

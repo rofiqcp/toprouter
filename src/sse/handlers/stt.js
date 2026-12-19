@@ -125,11 +125,14 @@ async function executeSingleSttTarget({ provider, model, formData, request, isCo
   }
 
   const excludeConnectionIds = new Set();
+  const isXai = provider === "xai";
   let lastError = null;
   let lastStatus = null;
 
   while (true) {
-    let credentials = (provider === "xai" ? await getProviderCredentials(provider, excludeConnectionIds, model, { authType: "apikey" }) : await getProviderCredentials(provider, excludeConnectionIds, model));
+    let credentials = isXai
+      ? await getProviderCredentials(provider, excludeConnectionIds, model, { authType: "apikey" })
+      : await getProviderCredentials(provider, excludeConnectionIds, model);
 
     if (!credentials || credentials.allRateLimited) {
       if (credentials?.allRateLimited) {

@@ -1,6 +1,6 @@
 {
   "name": "toprouter",
-  "version": "0.5.123",
+  "version": "0.6.3",
   "description": "TopRouter CLI - Start and manage TopRouter server",
   "bin": {
     "toprouter": "./cli.js"

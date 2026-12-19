@@ -6,6 +6,7 @@ import { orderModelsByChoice, parseSystemOneRouteAnswer, getStickyComboModel, se
 import { checkFallbackError, formatRetryAfter } from "./accountFallback.js";
 import { parseModel } from "./model.js";
 import { isBudgetExhausted, budgetResponse, rankComboModels, smartMode } from "../../src/sse/services/intelligentRouting.js";
+import { classifyClaudeError } from "../utils/claudeCloaking.js";
 import { unavailableResponse } from "../utils/error.js";
 import { getCapabilitiesForModel } from "../providers/capabilities.js";
 import { extractTextContent } from "../translator/formats/gemini.js";
@@ -639,7 +640,19 @@ export async function handleComboChat({ body, models, handleSingleModel, log, co
 
       // Check if should fallback to next model
       onBenchmark(result.status);
-      const { shouldFallback, cooldownMs, requestScoped } = checkFallbackError(result.status, errorText, 0, parseModel(modelStr).provider);
+      const { provider } = parseModel(modelStr);
+      // Upstream v0.6.3: Claude errors are classified by their own body/headers
+      // (request-scoped vs account cooldown) before the generic rules.
+      const claudeError = provider === "claude"
+        ? classifyClaudeError(result.status, errorText, result.headers)
+        : null;
+      const { shouldFallback, cooldownMs, requestScoped } = claudeError
+        ? {
+            shouldFallback: !claudeError.requestScoped,
+            cooldownMs: claudeError.cooldownMs || 0,
+            requestScoped: claudeError.requestScoped === true,
+          }
+        : checkFallbackError(result.status, errorText, 0, provider);
       if(shouldFallback)await noteModel(modelStr,{ok:false,status:result.status,reason:errorText},cooldownPolicy);
 
       if (requestScoped) {

@@ -99,12 +99,14 @@ export default function ModelRow({
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
-          {onSaveTokenLimits && <button onClick={() => setShowLimits(true)} title="Edit token limits" aria-label="Edit token limits"
+          {onSaveTokenLimits && <button type="button" onClick={() => setShowLimits(true)} title="Edit token limits" aria-label="Edit token limits"
             className="rounded p-1 text-text-muted hover:bg-sidebar hover:text-primary">
             <span className="material-symbols-outlined text-base">tune</span>
           </button>}
           {onTest && (
             <button
+              type="button"
+              aria-label={`Test ${displayModel}`}
               onClick={onTest}
               disabled={isTesting}
               className="rounded p-1 text-text-muted transition-colors hover:bg-sidebar hover:text-primary disabled:opacity-50"
@@ -119,6 +121,8 @@ export default function ModelRow({
             </button>
           )}
           <button
+            type="button"
+            aria-label={`Copy ${displayModel}`}
             onClick={() => onCopy(displayModel, `model-${model.id}`)}
             className="rounded p-1 text-text-muted hover:bg-sidebar hover:text-primary"
             title={copied === `model-${model.id}` ? "Copied!" : "Copy model id"}
@@ -129,6 +133,8 @@ export default function ModelRow({
           </button>
           {isCustom ? (
             <button
+              type="button"
+              aria-label={`Remove ${displayModel}`}
               onClick={onDeleteAlias}
               className="rounded p-1 text-text-muted hover:bg-red-500/10 hover:text-red-500"
               title="Remove custom model"
@@ -137,6 +143,8 @@ export default function ModelRow({
             </button>
           ) : onDisable ? (
             <button
+              type="button"
+              aria-label={`Disable ${displayModel}`}
               onClick={onDisable}
               className="rounded p-1 text-text-muted hover:bg-red-500/10 hover:text-red-500"
               title="Disable this model"

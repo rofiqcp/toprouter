@@ -23,8 +23,8 @@ describe("Codex settings refresh", () => {
   it("keeps an unmatched active URL in the custom endpoint slot", async () => {
     const selectorSource = await readSource("../../src/app/(dashboard)/dashboard/cli-tools/components/BaseUrlSelect.js");
 
-    expect(selectorSource).toContain("if (current) {");
-    expect(selectorSource).toContain("setCustomInput(current);");
-    expect(selectorSource).toContain("onChange(current);");
+    // v0.6.3 picker: an active URL that matches no option is still applied as-is.
+    expect(selectorSource).toContain("const desired = normalizeUrl(currentUrl, withV1);");
+    expect(selectorSource).toContain("onChange(match ? match.url : desired);");
   });
 });

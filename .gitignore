@@ -184,3 +184,6 @@ database.json.*
 /.next-ui-20261214*/
 
 /.qa-ui-1214-extra/
+
+# Local DB backups (pg_dump)
+/backup-*.dump

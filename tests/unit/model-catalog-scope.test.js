@@ -28,7 +28,7 @@ const entries = [
   { provider: "kimi", model: "kimi-k3", current: { contextWindow: 128000, maxOutput: 32000 } },
 ];
 
-let build, getCatalogModalities, invalidateCatalog, syncModelCatalog, startModelCatalogSync, capabilities;
+let build, getCatalogModalities, getCatalogLimits, invalidateCatalog, syncModelCatalog, startModelCatalogSync, capabilities, CATALOG_VERSION;
 
 beforeAll(async () => {
   ({ build, syncModelCatalog, startModelCatalogSync } = await import("../../src/lib/modelCatalog/sync.js"));
@@ -37,7 +37,7 @@ beforeAll(async () => {
   expect(typeof build).toBe("function");
   const { models, providers } = build(upstream, entries);
   fs.writeFileSync(catalogFile, JSON.stringify({ v: 2, models, providers }));
-  ({ getCatalogModalities, invalidateCatalog } = await import("../../open-sse/providers/catalogOverride.js"));
+  ({ getCatalogModalities, getCatalogLimits, invalidateCatalog, CATALOG_VERSION } = await import("../../open-sse/providers/catalogOverride.js"));
   capabilities = await import("../../open-sse/providers/capabilities.js");
 });
 
@@ -50,6 +50,26 @@ describe("model catalog", () => {
     const { providers } = build(upstream, entries);
     expect(providers.kenari["glm-5-3-flash"]).toEqual({ contextWindow: 1000000, maxOutput: 131072 });
     expect(providers.unrelated).toBeUndefined();
+  });
+
+  it("uses only MiniMax's limits for dynamic MiniMax IDs", () => {
+    const { providers } = build({
+      minimax: { models: { "MiniMax-New": { limit: { context: 1000000, output: 524288 } } } },
+      other: { models: { "MiniMax-New": { limit: { context: 200000, output: 32000 } } } },
+    }, []);
+    expect(providers.minimax["minimax-new"]).toEqual({ contextWindow: 1000000, maxOutput: 524288 });
+    expect(JSON.stringify(providers.minimax)).not.toContain("200000");
+  });
+
+  it("keeps catalog limits for a custom gateway's exact model ID", () => {
+    expect(getCatalogLimits("kenari", "glm-5-3-flash")).toEqual({ contextWindow: 1000000, maxOutput: 131072 });
+    expect(getCatalogLimits("unrelated", "glm-5-3-flash")).toBeNull();
+  });
+
+  it("recognizes hyphenated GLM versions even before the next sync", () => {
+    expect(capabilities.getCapabilitiesForModel("kenari", "glm-5-3-flash")).toMatchObject({
+      contextWindow: 1000000, maxOutput: 131072,
+    });
   });
   it("keys modalities by gateway and writes no model-only key", () => {
     const { models } = build(upstream, entries);
@@ -175,7 +195,8 @@ describe("catalog schema", () => {
     }
     expect(sent[0]["if-none-match"]).toBeUndefined();
     const written = JSON.parse(fs.readFileSync(catalogFile, "utf8"));
-    expect(written.v).toBe(4);
+    // TopRouter bumped the schema past upstream (4 vs 3); assert the current one.
+    expect(written.v).toBe(CATALOG_VERSION);
     expect(written.models["glm:glm-4.6v"]).toEqual({ vision: true });
   });
 

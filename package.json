@@ -1,6 +1,6 @@
 {
   "name": "toprouter-app",
-  "version": "0.5.123",
+  "version": "0.6.3",
   "description": "TopRouter web dashboard",
   "private": true,
   "engines": {
@@ -16,6 +16,7 @@
     "dev:bun": "bun --bun next dev --webpack --port 20128",
     "build:bun": "bun --bun next build --webpack",
     "start:bun": "bun ./.next/standalone/custom-server.js",
+    "icons:subset": "node scripts/build-icon-font.mjs",
     "cli:pack": "npm --prefix cli run pack:cli",
     "cli:publish": "npm --prefix cli run publish:cli"
   },
@@ -75,7 +76,7 @@
     "playwright-core": "^1.62.1",
     "postcss": "^8.5.6",
     "tailwindcss": "^4",
-    "wreq-js": "^3.2.0"
+    "wreq-js": "^3.3.0"
   },
   "overrides": {
     "dompurify": "^3.5.1",

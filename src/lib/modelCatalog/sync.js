@@ -1,4 +1,4 @@
-// Daily refresh of model capabilities from models.dev.
+// Daily refresh of model capabilities and list prices from models.dev.
 //
 // Downloads the catalog, keeps only what differs from the hand-written tables,
 // and writes it next to the database. Failures are swallowed on purpose: a

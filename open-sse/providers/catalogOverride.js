@@ -69,10 +69,16 @@ export function getCatalogLimits(provider, model) {
   return byProvider[model] || byProvider[baseId(model)] || null;
 }
 
-// Exact provider/model keys: never borrow another gateway's list price.
+// Provider-scoped keys: never borrow another gateway's list price. The exact
+// upstream id wins; the normalized id (upstream v0.6.3 writer) is only a fallback
+// for ids without a ":variant" suffix, so "x:free" never inherits a paid price.
 export function getCatalogPricing(provider, model) {
   if (!provider || !model) return null;
-  return load().prices[provider + ":" + model] || null;
+  const prices = load().prices;
+  const exact = prices[provider + ":" + model];
+  if (exact) return exact;
+  if (model.includes(":")) return null;
+  return prices[`${provider}:${baseId(model)}`] || null;
 }
 
 // Force a re-read on the next lookup (called right after a sync writes the file).

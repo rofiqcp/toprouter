@@ -17,8 +17,8 @@ describe("API key visibility guidance source verification", () => {
   });
 
   it("only reveals and copies legacy keys that actually have a plaintext value", () => {
-    expect(source).toContain("{key.key && <>");
-    expect(source).toContain("visibleKeys.has(key.id) ? key.key : maskKey(key.key)");
+    expect(source).toContain("{key.key && <div");
+    expect(source).toContain("key.key ? (visibleKeys.has(key.id) ? key.key : maskKey(key.key))");
     expect(source).toContain("One-time key · not retrievable");
     expect(source).toContain("onClick={() => toggleKeyVisibility(key.id)}");
     expect(source).toContain("onClick={() => copy(key.key, key.id)}");
