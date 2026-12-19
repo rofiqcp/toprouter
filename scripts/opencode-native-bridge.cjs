@@ -16,6 +16,44 @@ const WORKSPACE = "/home/sirobo/.config/opencode/toprouter-bridge-workspace";
 const secrets = JSON.parse(fs.readFileSync(SECRET_FILE, "utf8"));
 const catalogModule = import("../open-sse/services/opencodeFreeCatalog.js");
 let busy = 0;
+// Bounded concurrency with a short wait queue instead of failing fast: bursts
+// (combo fan-out, dashboard "Test All") are served in order rather than 429'd.
+const MAX_CONCURRENCY = Math.max(1, Number(process.env.OPENCODE_BRIDGE_CONCURRENCY) || 2);
+const MAX_QUEUE = Math.max(0, Number(process.env.OPENCODE_BRIDGE_QUEUE) || 16);
+const QUEUE_WAIT_MS = Math.max(1000, Number(process.env.OPENCODE_BRIDGE_QUEUE_WAIT_MS) || 45000);
+const waiters = [];
+function acquire(signal) {
+  if (busy < MAX_CONCURRENCY) { busy++; return Promise.resolve(); }
+  if (waiters.length >= MAX_QUEUE) {
+    return Promise.reject(Object.assign(new Error("Local OpenCode native queue is full; retry later"), { status: 429, retryAfterMs: 5000 }));
+  }
+  return new Promise((resolve, reject) => {
+    const waiter = { resolve: () => { cleanup(); busy++; resolve(); } };
+    const timer = setTimeout(() => {
+      const i = waiters.indexOf(waiter);
+      if (i >= 0) waiters.splice(i, 1);
+      cleanup();
+      reject(Object.assign(new Error("Timed out waiting for a local OpenCode slot"), { status: 429, retryAfterMs: 5000 }));
+    }, QUEUE_WAIT_MS);
+    const onAbort = () => {
+      const i = waiters.indexOf(waiter);
+      if (i >= 0) waiters.splice(i, 1);
+      cleanup();
+      reject(Object.assign(new Error("Client disconnected"), { status: 499 }));
+    };
+    function cleanup() { clearTimeout(timer); signal?.removeEventListener("abort", onAbort); }
+    signal?.addEventListener("abort", onAbort, { once: true });
+    waiters.push(waiter);
+  });
+}
+function release() {
+  busy--;
+  const next = waiters.shift();
+  if (next) next.resolve();
+}
+// A provider "free usage limit" answer is honoured, never retried or bypassed:
+// the model is parked until the provider's own retry window (or 60s) has passed.
+const modelCooldown = new Map();
 const send = (res, status, data) => {
   if (res.writableEnded) return;
   res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
@@ -86,7 +124,7 @@ async function safeModel(value) {
 // Drive the official OpenCode CLI, not a manually constructed V2 session.
 // A project-local permissions policy is set to "ask" for every tool; non-interactive
 // OpenCode runs reject tool permission requests without executing host actions.
-async function runOfficialCli(model, message) {
+async function runOfficialCli(model, message, signal) {
   const child = spawn(EXECUTABLE, [
     "run", "--standalone", "--archived", "--format", "json",
     "--model", "opencode/" + model, message,
@@ -106,6 +144,9 @@ async function runOfficialCli(model, message) {
     timedOut = true;
     child.kill("SIGKILL");
   }, 103000);
+  const onAbort = () => { try { child.kill("SIGKILL"); } catch { /* already gone */ } };
+  if (signal?.aborted) onAbort();
+  else signal?.addEventListener("abort", onAbort, { once: true });
   function processLine(line) {
     let event;
     try { event = JSON.parse(line); } catch { return; }
@@ -141,7 +182,9 @@ async function runOfficialCli(model, message) {
     });
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener("abort", onAbort);
   }
+  if (signal?.aborted) throw Object.assign(new Error("Client disconnected"), { status: 499 });
   if (jsonBuffer.trim()) processLine(jsonBuffer.trim());
   if (timedOut) throw Object.assign(new Error("Official OpenCode CLI timed out"), { status: 504 });
   if (upstreamError || code !== 0 || !assistantText.trim()) {
@@ -157,15 +200,36 @@ async function runOfficialCli(model, message) {
   return assistantText;
 }
 
-async function generate(body) {
+async function generate(body, signal) {
   const model = await safeModel(body.model);
+  const parkedUntil = modelCooldown.get(model) || 0;
+  if (parkedUntil > Date.now()) {
+    throw Object.assign(new Error("OpenCode free usage limit reached for this model; retry later"),
+      { status: 429, retryAfterMs: parkedUntil - Date.now() });
+  }
   if (body.tool_choice === "required" || (typeof body.tool_choice === "object" && body.tool_choice)) {
     throw Object.assign(new Error("Text-only OpenCode bridge does not support required tool calls"), { status: 422 });
   }
   const message = textFrom(body.messages);
   // Tool permission prompts are automatically rejected by the official
   // non-interactive CLI. Never enable --auto for untrusted HTTP requests.
-  const text = await runOfficialCli(model, message);
+  let text;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      text = await runOfficialCli(model, message, signal);
+      break;
+    } catch (err) {
+      if (err.status === 429) {
+        const wait = Number.isFinite(err.retryAfterMs) && err.retryAfterMs > 0 ? err.retryAfterMs : 60000;
+        modelCooldown.set(model, Date.now() + Math.min(wait, 15 * 60000));
+        err.retryAfterMs = Math.min(wait, 15 * 60000);
+        throw err;
+      }
+      // Retry once for transient CLI/upstream failures only (never for 4xx, limits, timeouts or aborts).
+      if (attempt >= 2 || ![502, 503].includes(err.status) || signal?.aborted) throw err;
+      await new Promise((resolve) => setTimeout(resolve, 600));
+    }
+  }
   return { model, text, cost: 0 };
 }
 function completion(model, text, stream) {
@@ -185,12 +249,13 @@ const server = http.createServer(async (req,res) => {
     // This endpoint reports only local bridge readiness, never bearer tokens.
     const ready = await officialCliReady();
     send(res, ready ? 200 : 503, { bridge:true, officialOpenCodeReady:ready, version:"v2",
-      activeRequests:busy });
+      activeRequests:busy, queued:waiters.length, maxConcurrency:MAX_CONCURRENCY });
     return;
   }
   if (req.url !== "/zen/v1/chat/completions" || req.method !== "POST") { send(res,404,{ error: {message:"Not found"} }); return; }
   if (!authorized(req)) { send(res,401,{ error:{ message:"Internal bridge authentication required" } }); return; }
-  if (busy >= 2) { send(res,429,{error:{message:"Local OpenCode native concurrency limit; retry later"}}); return; }
+  const controller = new AbortController();
+  res.on("close", () => { if (!res.writableEnded) controller.abort(); });
   let chunks=[], size=0;
   try {
     for await (const chunk of req) {
@@ -199,21 +264,25 @@ const server = http.createServer(async (req,res) => {
       chunks.push(chunk);
     }
     const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-    busy++;
+    await acquire(controller.signal);
     try {
-      const out = await generate(body);
+      const out = await generate(body, controller.signal);
       if (body.stream) {
         res.writeHead(200, {"Content-Type":"text/event-stream; charset=utf-8","Cache-Control":"no-store","Connection":"keep-alive"});
         res.end(completion(out.model,out.text,true));
       } else send(res,200,completion(out.model,out.text,false));
-    } finally { busy--; }
+    } finally { release(); }
   } catch (e) {
+    if (controller.signal.aborted) return;
     const status = Number.isInteger(e.status) && e.status>=400 && e.status<600 ? e.status : 502;
     console.error("Native bridge request failed:", status, String(e.message).slice(0,200));
     send(res,status,{error:{message: String(e.message).slice(0,260),type:"opencode_native_error",code:status},
       retryAfterMs: status === 429 && Number.isFinite(Number(e.retryAfterMs)) ? Math.max(0,Number(e.retryAfterMs)) : undefined});
   }
 });
+server.requestTimeout = 0;
+server.headersTimeout = 15000;
+server.keepAliveTimeout = 5000;
 server.listen(PORT,HOST, () => {
   console.log("TopRouter OpenCode native bridge listening on",HOST,PORT);
   officialCliReady().then(ready=>console.log("Official OpenCode CLI authentication ready:", ready)).catch(e=>console.error("Official OpenCode startup error:",e.message));

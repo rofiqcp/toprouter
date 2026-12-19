@@ -300,14 +300,17 @@ export default function BasicChatPageClient() {
           let catalog;
           if (!cancelled) {
             const local = url => readDashboard(url, 10000, 4000).catch(() => ({}));
-            const [list, custom, disabled, nodes, aliases] = await Promise.all([
+            const [list, custom, disabled, nodes, aliases, openCodeLive] = await Promise.all([
               local("/api/combos"), local("/api/models/custom"), local("/api/models/disabled"),
-              local("/api/provider-nodes"), local("/api/models/alias")
+              local("/api/provider-nodes"), local("/api/models/alias"),
+              // OpenCode Free has no connection row; its live catalog replaces the retired static list.
+              local("/api/providers/opencode/models"),
             ]);
             if (cancelled) return;
             const groups = buildModelGroups({
               connections, allConnections, customModels: custom.models, disabledModels: disabled.disabled,
               providerNodes: nodes.nodes, modelAliases: aliases.aliases,
+              liveModels: Array.isArray(openCodeLive?.models) && openCodeLive.models.length ? { opencode: openCodeLive.models } : {},
             });
             const data = (list.combos || []).filter(c => !c.kind || c.kind === "llm")
               .map(c => ({id:c.name, owned_by:"combo"}));

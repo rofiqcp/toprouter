@@ -13,6 +13,8 @@ import { buildModelGroups, LIVE_CATALOG_PROVIDERS } from "@/shared/utils/selecta
 
 // Fetch each active account independently; one failed catalog must not hide
 // the other accounts' successful results. Static catalog is the fallback.
+const VIRTUAL_LIVE_CATALOGS = [["opencode", "opencode"]];
+
 function useLiveProviderModels(isOpen, connections) {
   const [models, setModels] = useState({});
   const catalogKey = JSON.stringify(connections.filter(c => c?.id && LIVE_CATALOG_PROVIDERS.includes(c.provider))
@@ -21,7 +23,10 @@ function useLiveProviderModels(isOpen, connections) {
     queueMicrotask(() => setModels({}));
     if (!isOpen) return;
     const controller = new AbortController();
-    const queue = JSON.parse(catalogKey);
+    // No-auth providers have no connection row, so their live catalog is queried
+    // by provider id (OpenCode Free: the static registry only holds retired models).
+    const queue = [...JSON.parse(catalogKey), ...VIRTUAL_LIVE_CATALOGS];
+    const total = queue.length;
     const rows = [];
     async function worker() {
       while (queue.length && !controller.signal.aborted) {
@@ -52,7 +57,7 @@ function useLiveProviderModels(isOpen, connections) {
       }
       setModels(groups);
     }
-    for (let i=0; i<Math.min(3,JSON.parse(catalogKey).length); i++) worker();
+    for (let i=0; i<Math.min(3,total); i++) worker();
     return () => {controller.abort();clearTimeout(timer);};
   }, [isOpen,catalogKey]);
   return models;
