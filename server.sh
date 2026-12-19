@@ -21,14 +21,14 @@ port_listening() { ss -tlnp 2>/dev/null | grep -q ":$1 "; }
 
 is_running() {
     command -v pm2 &>/dev/null || return 1
-    pm2 list 2>/dev/null | grep -q "toprouter.*online" && return 0
+    pm2 list 2>/dev/null | grep -Eq "│ toprouter +│.*online" && return 0
     return 1
 }
 
 stop_all() {
     echo -e "${YELLOW}Menghentikan top Router...${NC}"; echo ""
     command -v pm2 &>/dev/null || { echo -e "   ${RED}ERROR${NC} - pm2 tidak ditemukan"; return 1; }
-    pm2 delete toprouter toprouter-backend 2>/dev/null || true
+    pm2 delete toprouter toprouter-admin-backend toprouter-backend toprouter-model-worker 2>/dev/null || true
     pm2 save
     sleep 2
     echo ""; echo -e "${GREEN}TopRouter dihentikan!${NC}"; echo ""
