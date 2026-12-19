@@ -1,7 +1,7 @@
 // Per-API-key access control: every /v1 handler type is wired to the gate, the
 // gate runs before any credential lookup, and a restricted key calling an allowed
 // combo keeps combo failover (real combo.js).
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, beforeAll, afterAll } from "vitest";
 
 const fx = vi.hoisted(() => ({
   combos: [
@@ -208,6 +208,13 @@ describe("video: a body without a readable model is denied for restricted keys",
 });
 
 describe("/v1/models routes filter by key", () => {
+  // Public /v1/models is combos-only by default; key filtering is verified on the full catalog.
+  const previousScope = process.env.TOPROUTER_V1_MODELS_SCOPE;
+  beforeAll(() => { process.env.TOPROUTER_V1_MODELS_SCOPE = "all"; });
+  afterAll(() => {
+    if (previousScope === undefined) delete process.env.TOPROUTER_V1_MODELS_SCOPE;
+    else process.env.TOPROUTER_V1_MODELS_SCOPE = previousScope;
+  });
   const list = async (k) => (await (await modelsRoute.GET(new Request("http://localhost/v1/models", { headers: auth(k) }))).json()).data.map((m) => m.id);
 
   it("unrestricted sees the full catalog; restricted keys see only their entries", async () => {
@@ -220,6 +227,18 @@ describe("/v1/models routes filter by key", () => {
     expect(await list("sk-combo")).toEqual(["Main"]);
     expect(await list("sk-empty")).toEqual([]);
     expect(await list(null)).toEqual(all); // no key: unchanged (middleware governs remote access)
+  });
+  it("external /v1/models lists only combos by default", async () => {
+    delete process.env.TOPROUTER_V1_MODELS_SCOPE;
+    try {
+      const ids = await list("sk-open");
+      expect(ids).toContain("Main");
+      const body = await (await modelsRoute.GET(new Request("http://localhost/v1/models", { headers: auth("sk-open") }))).json();
+      expect(body.data.length).toBeGreaterThan(0);
+      expect(body.data.every((m) => m.owned_by === "combo")).toBe(true);
+    } finally {
+      process.env.TOPROUTER_V1_MODELS_SCOPE = "all";
+    }
   });
   it("/v1/models/{kind} and single-model lookup are filtered too", async () => {
     const kind = async (k, path) => modelsKindRoute.GET(new Request(`http://localhost/v1/models/${path.join("/")}`, { headers: auth(k) }), { params: Promise.resolve({ model: path }) });

@@ -47,7 +47,9 @@ async function officialCliReady() {
     child.once("error", () => { clearTimeout(timer); resolve(false); });
     child.once("close", (code) => {
       clearTimeout(timer);
-      resolve(code === 0 && /OpenCode Console/i.test(output));
+      // OpenCode CLI v2.6+ lists the login as "OpenCode  Personal  stored";
+      // older builds printed "OpenCode Console". Accept either credential label.
+      resolve(code === 0 && /OpenCode\s+(Console|Personal)\b/i.test(output));
     });
   }).then((ready) => {
     authStatus = { checkedAt: Date.now(), ready };

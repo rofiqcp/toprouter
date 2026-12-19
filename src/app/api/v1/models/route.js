@@ -779,10 +779,16 @@ export async function GET(request) {
   try {
     // Detect cross-instance recursive /models fetch (another 9router fetching our /models)
     const skipDynamicFetch = request?.headers?.get(INTERNAL_MODELS_FETCH_HEADER) === "1";
-    const data = await filterModelsListForKey(
+    let data = await filterModelsListForKey(
       await getKeyAccessContext(request),
       await buildModelsList([LLM_KIND], { skipDynamicFetch })
     );
+    // External clients only see combos: they are the stable, curated entry
+    // points. Provider models stay routable by id and visible in the dashboard.
+    // Internal cross-instance fetches and TOPROUTER_V1_MODELS_SCOPE=all keep the full list.
+    if (!skipDynamicFetch && String(process.env.TOPROUTER_V1_MODELS_SCOPE || "combos").toLowerCase() !== "all") {
+      data = data.filter((model) => model?.owned_by === "combo");
+    }
     return Response.json({ object: "list", data }, {
       headers: { "Access-Control-Allow-Origin": "*" },
     });

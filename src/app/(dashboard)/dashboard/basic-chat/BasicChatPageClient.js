@@ -6,7 +6,7 @@ import { readDashboard } from "@/shared/utils/dashboardReads";
 import { buildModelGroups } from "@/shared/utils/selectableModels";
 import { Badge, Button } from "@/shared/components";
 import { getModelsByProviderId } from "@/shared/constants/models";
-import { isAnthropicCompatibleProvider, isOpenAICompatibleProvider } from "@/shared/constants/providers";
+import { AI_PROVIDERS, isAnthropicCompatibleProvider, isOpenAICompatibleProvider, resolveProviderId } from "@/shared/constants/providers";
 
 const STORAGE_KEYS = {
   sessions: "basic-chat.sessions",
@@ -102,8 +102,22 @@ function cloneSession(session) {
   };
 }
 
+// Groups are per provider. Connection names such as "Account 1" belong to the
+// account, not to the provider, so they must never label a model group.
 function getProviderLabel(connection) {
-  return connection?.name || humanize(connection?.provider || connection?.id || "provider");
+  const providerId = connection?.provider || connection?.id;
+  const known = AI_PROVIDERS[providerId]?.name;
+  if (known) return known;
+  const isNode = isOpenAICompatibleProvider(providerId) || isAnthropicCompatibleProvider(providerId);
+  const name = connection?.name;
+  if (isNode && name && !/^account\s*\d*$/i.test(name)) return name;
+  return humanize(providerId || "provider");
+}
+
+// Combos always come first, then providers alphabetically.
+function sortGroups(groups) {
+  const rank = (group) => (group.providerId === "catalog:combo" ? 0 : 1);
+  return groups.sort((a, b) => rank(a) - rank(b) || a.providerName.localeCompare(b.providerName));
 }
 
 function normalizeStaticModel(model, connection) {
@@ -273,18 +287,18 @@ export default function BasicChatPageClient() {
             ...group,
             models: dedupeModels(group.models).sort((a, b) => a.name.localeCompare(b.name)),
           }))
-          .sort((a, b) => a.providerName.localeCompare(b.providerName));
+          ;
+        sortGroups(normalized);
 
         if (!cancelled) setProviderGroups(normalized);
 
         // The public inference endpoint requires an API key. For a dashboard
         // session reuse the same authenticated catalog sources as the Combo picker.
         try {
+          // /v1/models is the external, combos-only list; the dashboard always
+          // builds the full catalog from its own authenticated sources.
           let catalog;
-          if (["localhost", "127.0.0.1", "[::1]"].includes(location.hostname)) {
-            catalog = await readDashboard("/v1/models", 10000, 4500).catch(() => null);
-          }
-          if (!catalog?.data && !cancelled) {
+          if (!cancelled) {
             const local = url => readDashboard(url, 10000, 4000).catch(() => ({}));
             const [list, custom, disabled, nodes, aliases] = await Promise.all([
               local("/api/combos"), local("/api/models/custom"), local("/api/models/disabled"),
@@ -317,9 +331,12 @@ export default function BasicChatPageClient() {
               const count = counts.get(owner) || 0;
               if (count >= cap) continue;
               counts.set(owner, count + 1);
-              const id = "catalog:" + owner;
+              const resolved = resolveProviderId(owner);
+              const id = owner === "combo" ? "catalog:combo"
+                : providers.has(resolved) ? resolved : "catalog:" + owner;
               if (!providers.has(id)) providers.set(id, {
-                providerId: id, providerName: "Gateway · " + humanize(owner),
+                providerId: id,
+                providerName: owner === "combo" ? "Combos" : (AI_PROVIDERS[resolved]?.name || humanize(owner)),
                 providerType: "gateway", connections: [], models: [],
               });
               providers.get(id).models.push({
@@ -327,10 +344,9 @@ export default function BasicChatPageClient() {
                 providerId: id, providerName: providers.get(id).providerName, source: "gateway",
               });
             }
-            const groups = [...providers.values()]
+            const groups = sortGroups([...providers.values()]
               .map(group => ({...group, models:dedupeModels(group.models)}))
-              .filter(group => group.models.length > 0)
-              .sort((a,b)=>a.providerName.localeCompare(b.providerName));
+              .filter(group => group.models.length > 0));
             setProviderGroups(groups);
             if (!groups.length) setLoadError("No chat models available in the current gateway.");
           }
