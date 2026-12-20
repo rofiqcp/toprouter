@@ -50,7 +50,6 @@
     "ora": "^9.1.0",
     "pg": "^8.13.1",
     "prop-types": "^15.8.1",
-    "rate-limiter-flexible": "^5.0.5",
     "react": "19.2.4",
     "react-dom": "19.2.4",
     "react-is": "^16.13.1",

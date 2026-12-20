@@ -1092,7 +1092,6 @@ docker run -d --name toprouter -p 20128:20128 \
   -v "$HOME/.toprouter:/app/data" -e DATA_DIR=/app/data toprouter
 ```
 
-> `DOCKER.md` and `docker-compose.yml` are inherited from 9Router and still describe the upstream image and SQLite storage. They have not been adapted to TopRouter's PostgreSQL runtime yet; use the commands above instead.
 
 ### Environment Variables
 
