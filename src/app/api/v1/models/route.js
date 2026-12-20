@@ -13,6 +13,7 @@ import {
 import { getProviderConnections, getCombos, getCustomModels, getModelAliases } from "@/lib/localDb";
 import { getDisabledModels } from "@/lib/disabledModelsDb";
 import { getKeyAccessContext, filterModelsListForKey } from "@/sse/services/keyAccess.js";
+import { INTERNAL_MODELS_FETCH_HEADER, isInternalModelsFetch, restrictModelsToScope } from "@/sse/services/publicModelScope.js";
 import { resolveKiroModels } from "open-sse/services/kiroModels.js";
 import { resolveKimchiModels } from "open-sse/services/kimchiModels.js";
 import { resolveQoderModels, routableQoderModels } from "open-sse/services/qoderModels.js";
@@ -178,7 +179,6 @@ const parseOpenAIStyleModels = (data) => {
 
 // Header sent by fetchCompatibleModelIds to detect cross-instance /models fetches
 // and break recursive loops between 9router instances connected to each other.
-const INTERNAL_MODELS_FETCH_HEADER = "x-9r-internal-models-fetch";
 
 // LLM kind sentinel — combos/models with no explicit kind default to LLM
 const LLM_KIND = "llm";
@@ -778,17 +778,11 @@ export async function OPTIONS() {
 export async function GET(request) {
   try {
     // Detect cross-instance recursive /models fetch (another 9router fetching our /models)
-    const skipDynamicFetch = request?.headers?.get(INTERNAL_MODELS_FETCH_HEADER) === "1";
-    let data = await filterModelsListForKey(
+    const skipDynamicFetch = isInternalModelsFetch(request);
+    const data = restrictModelsToScope(request, await filterModelsListForKey(
       await getKeyAccessContext(request),
       await buildModelsList([LLM_KIND], { skipDynamicFetch })
-    );
-    // External clients only see combos: they are the stable, curated entry
-    // points. Provider models stay routable by id and visible in the dashboard.
-    // Internal cross-instance fetches and TOPROUTER_V1_MODELS_SCOPE=all keep the full list.
-    if (!skipDynamicFetch && String(process.env.TOPROUTER_V1_MODELS_SCOPE || "combos").toLowerCase() !== "all") {
-      data = data.filter((model) => model?.owned_by === "combo");
-    }
+    ));
     return Response.json({ object: "list", data }, {
       headers: { "Access-Control-Allow-Origin": "*" },
     });

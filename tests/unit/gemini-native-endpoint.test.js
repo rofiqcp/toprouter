@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   getProviderCredentials: vi.fn(),
   markAccountUnavailable: vi.fn(),
   clearAccountError: vi.fn(),
+  getCombos: vi.fn(),
 }));
 
 vi.mock("@/sse/handlers/chat.js", () => ({
@@ -20,6 +21,7 @@ vi.mock("@/sse/services/keyAccess.js", () => ({
   enforceKeyAccess: async () => null,
   enforceKeyAccessResolved: async () => null,
   filterAdapterModels: (_k, models) => models,
+  filterModelsListForKey: async (_ctx, list) => list,
 }));
 vi.mock("@/sse/services/auth.js", () => ({
   getProviderCredentials: mocks.getProviderCredentials,
@@ -34,6 +36,7 @@ vi.mock("@/sse/services/auth.js", () => ({
 
 vi.mock("@/lib/localDb", () => ({
   getSettings: mocks.getSettings,
+  getCombos: mocks.getCombos,
 }));
 
 const { GET } = await import("../../src/app/api/v1beta/models/route.js");
@@ -91,8 +94,19 @@ describe("Gemini native v1beta endpoint", () => {
     );
   });
 
+  it("lists only combos for external callers", async () => {
+    mocks.getCombos.mockResolvedValue([{ name: "round", models: [] }, { name: "plan", kind: "llm", models: [] }]);
+    const response = await GET(new Request("https://router.test/v1beta/models"));
+    const body = await response.json();
+
+    expect(body.models.map((model) => model.name)).toEqual(["models/round", "models/plan"]);
+  });
+
   it("lists Gemini TTS models using standard Google model names", async () => {
-    const response = await GET();
+    // Internal cross-instance fetches keep the full provider catalog.
+    const response = await GET(new Request("https://router.test/v1beta/models", {
+      headers: { "x-9r-internal-models-fetch": "1" },
+    }));
     const body = await response.json();
     const names = body.models.map((model) => model.name);
 

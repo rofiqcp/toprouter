@@ -1,5 +1,6 @@
 import { buildModelsList } from "../route.js";
 import { getKeyAccessContext, filterModelsListForKey } from "@/sse/services/keyAccess.js";
+import { restrictModelsToScope } from "@/sse/services/publicModelScope.js";
 
 // URL slug → service kind(s). `web` covers both webSearch and webFetch.
 const KIND_SLUG_MAP = {
@@ -48,7 +49,7 @@ export async function GET(request, { params }) {
     const keyAccess = await getKeyAccessContext(request);
 
     if (kindFilter) {
-      const data = await filterModelsListForKey(keyAccess, await buildModelsList(kindFilter));
+      const data = restrictModelsToScope(request, await filterModelsListForKey(keyAccess, await buildModelsList(kindFilter)));
       return json({ object: "list", data });
     }
 

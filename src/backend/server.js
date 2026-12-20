@@ -35,7 +35,7 @@ import { GET as handleAudioVoices } from "../app/api/v1/audio/voices/route.js";
 import { GET as handleV1BetaModels } from "../app/api/v1beta/models/route.js";
 import { POST as handleV1BetaPathPost } from "../app/api/v1beta/models/[...path]/route.js";
 import { initTranslators } from "open-sse/translator/index.js";
-import { getActiveRequests, statsEmitter } from "../lib/usageDb.js";
+import { getActiveRequests, statsEmitter, handleForeignUsageUpdate, listenForUsageUpdates } from "../lib/usageDb.js";
 
 // ─── Config ───
 const BACKEND_PORT = parseInt(process.env.BACKEND_PORT || "3030", 10);
@@ -244,6 +244,8 @@ function broadcastActivity(kind = "activity") {
 }
 statsEmitter.on("pending", () => broadcastActivity("activity"));
 statsEmitter.on("update", () => broadcastActivity("update"));
+// Usage written by other processes (admin backend, worker, MITM) arrives through PostgreSQL NOTIFY.
+const stopUsageListener = listenForUsageUpdates(handleForeignUsageUpdate);
 
 app.get("/internal/usage/stream", (req, res) => {
   // Never expose internal live state to remote clients, even if backend is
@@ -300,11 +302,13 @@ server.keepAliveTimeout = 65_000;
 // Graceful shutdown
 process.on("SIGTERM", () => {
   console.log("[backend] SIGTERM received, shutting down...");
+  stopUsageListener();
   server.close(() => process.exit(0));
 });
 
 process.on("SIGINT", () => {
   console.log("[backend] SIGINT received, shutting down...");
+  stopUsageListener();
   server.close(() => process.exit(0));
 });
 

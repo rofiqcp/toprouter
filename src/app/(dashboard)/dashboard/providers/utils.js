@@ -1,9 +1,4 @@
-export const LEGACY_CODEBUDDY = ["codebuddy-cn", "codebuddy-intl"];
-
-export function matchesProviderConnection(providerId, connection) {
-  return connection.provider === providerId ||
-    (providerId === "codebuddy" && LEGACY_CODEBUDDY.includes(connection.provider));
-}
+export { LEGACY_CODEBUDDY, matchesProviderConnection } from "@/shared/utils/providerDisplayOrder";
 
 export const STATUS_FILTER_OPTIONS = [
   { value: "all", label: "All" },

@@ -296,6 +296,7 @@ const ENDPOINT_COLUMNS = [
 ];
 
 const MIN_ACTIVITY_FLASH_MS = 120;
+const SAFETY_REFRESH_MS = 15000;
 
 const TABLE_OPTIONS = [
   { value: "model", label: "Usage by Model" },
@@ -504,7 +505,12 @@ export default function UsageStats({ period: periodProp, setPeriod: setPeriodPro
     };
     es.addEventListener("activity", onActivity);
     es.addEventListener("usage-updated", scheduleRefresh);
-    es.onopen = () => setStreamStatus("live");
+    // Also fires after every automatic reconnect: anything written while the
+    // stream was down is picked up by one refresh.
+    es.onopen = () => {
+      setStreamStatus("live");
+      scheduleRefresh();
+    };
     es.onerror = () => {
       setStreamStatus("reconnecting");
       clearTimeout(timer);
@@ -523,8 +529,14 @@ export default function UsageStats({ period: periodProp, setPeriod: setPeriodPro
       if (document.visibilityState === "visible") scheduleRefresh();
     };
     document.addEventListener("visibilitychange", onVisible);
+    // Safety net for proxies that buffer or silently drop SSE: while the tab is
+    // visible, re-sync at a low rate even if no event arrived.
+    const safetyPoll = setInterval(() => {
+      if (document.visibilityState === "visible") scheduleRefresh();
+    }, SAFETY_REFRESH_MS);
 
     return () => {
+      clearInterval(safetyPoll);
       clearTimeout(timer);
       clearTimeout(refreshTimerRef.current);
       refreshTimerRef.current = null;

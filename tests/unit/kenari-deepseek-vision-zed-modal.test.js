@@ -65,10 +65,10 @@ describe("LIVE_CATALOG_PROVIDERS includes zed (#4244)", () => {
     expect(LIVE_CATALOG_PROVIDERS).toContain("zed");
   });
 
-  it("still includes cursor, cline, clinepass", () => {
-    expect(LIVE_CATALOG_PROVIDERS).toEqual(
-      expect.arrayContaining(["cursor", "cline", "clinepass"])
-    );
+  it("still includes opencode and cursor, but not providers that list only registered models", () => {
+    expect(LIVE_CATALOG_PROVIDERS).toEqual(expect.arrayContaining(["opencode", "cursor"]));
+    expect(LIVE_CATALOG_PROVIDERS).not.toContain("cline");
+    expect(LIVE_CATALOG_PROVIDERS).not.toContain("clinepass");
   });
 
   it("the picker imports the shared list instead of declaring its own", () => {
@@ -80,6 +80,6 @@ describe("LIVE_CATALOG_PROVIDERS includes zed (#4244)", () => {
     const rows = [{provider:"zed",isActive:true}];
     const groups = buildModelGroups({connections:rows,allConnections:rows,liveModels:{zed:[{id:"fixture-model",name:"Fixture model"}]}});
     expect(groups.zed.models.some(m => m.id === "fixture-model")).toBe(true);
-    expect(src).toContain("LIVE_CATALOG_PROVIDERS.includes(c.provider)");
+    expect(src).toContain("getLiveCatalogRequests(connections)");
   });
 });

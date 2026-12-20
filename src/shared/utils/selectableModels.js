@@ -1,4 +1,6 @@
 import { applyQoderModelNames } from "@/shared/utils/providerCustomModels";
+import { listAvailableChatModels, applyModelOrder } from "@/shared/utils/providerAvailableModels";
+import { getProviderDisplayOrder } from "@/shared/utils/providerDisplayOrder";
 // Model-set resolution for dashboard callers that need "the models a user can
 // currently route to". The rules mirror ModelSelectModal's picker memo (kept in
 // sync by hand for now — adopting this module there is the follow-up that would
@@ -20,27 +22,23 @@ import {
 } from "@/shared/constants/providers";
 import { getDeactivatedProviderIds } from "@/shared/utils/connectionStatus";
 
-// Provider order: OAuth first, then Free Tier, then API Key (matches dashboard/providers)
-export const PROVIDER_ORDER = [
-  ...Object.keys(OAUTH_PROVIDERS),
-  ...Object.keys(FREE_PROVIDERS),
-  ...Object.keys(FREE_TIER_PROVIDERS),
-  ...Object.keys(APIKEY_PROVIDERS),
-];
-
 // Authentication requirements are independent of billing category: no-auth
 // providers such as SearXNG can live outside the "free" group.
 export const NO_AUTH_PROVIDER_IDS = Object.keys(AI_PROVIDERS)
   .filter((id) => AI_PROVIDERS[id].noAuth && !AI_PROVIDERS[id].hidden);
 
-// Providers with per-account live catalogs via /api/providers/[id]/models.
-// Static registry stays as fallback when live fetch fails or is empty.
-// zed added in #4244: its backend customResolver already returns live models
-// but the frontend omitted it, hiding Zed entirely from the Combo picker.
-// Providers with per-account live catalogs via /api/providers/[id]/models.
-// Single source of truth: ModelSelectModal and the CLI-tool cards import this, so a
-// provider supported by that route cannot be missing from just one picker.
-export const LIVE_CATALOG_PROVIDERS = ["minimax","cursor", "cline", "clinepass", "zed", "claude", "commandcode", "navy", "agnes", "modelscope", "aion", "ibm-watsonx", "nscale", "arcee-ai", "ainative"];
+// Providers whose provider page lists a live catalog (/api/providers/[id]/models)
+// instead of the static registry. Every other provider's picker list is exactly its
+// "Available Models": non-disabled built-ins plus the models the user registered.
+// A provider's whole upstream catalog (Cline has 364 models) is only reachable through
+// "Import All" on its page, so the pickers never list models the user did not choose.
+// ModelSelectModal and the CLI-tool cards import this list to fetch the live catalogs.
+export const LIVE_CATALOG_PROVIDERS = ["opencode", "cursor", "zed"];
+// OpenCode never falls back to its retired static list when the live catalog is down,
+// and its live catalog is the only source (no user-registered extras).
+const LIVE_ONLY_PROVIDERS = new Set(["opencode"]);
+// Extra built-in models some provider pages append to the static registry.
+export const SUPPLEMENT_PROVIDERS = ["kilocode"];
 
 /**
  * Capabilities carried by a live catalog row, when the provider reports any.
@@ -72,49 +70,54 @@ export const liveModelCaps = (model) => {
 
 export const TYPED_KINDS = new Set(["image", "tts", "stt", "embedding", "imageToText", "systemone"]);
 
-export function buildStandardProviderModels({ alias, hardcodedModels, customModels, modelAliases, kindFilter }) {
+export function buildStandardProviderModels({ alias, hardcodedModels, customModels, modelAliases, kindFilter, includeCustom = true }) {
   const typed = TYPED_KINDS.has(kindFilter);
+  if (!typed) {
+    return listAvailableChatModels({
+      providerAlias: alias, builtInModels: hardcodedModels, customModels, modelAliases, includeCustom,
+    }).map((m) => m.source === "builtin"
+      ? { id: m.id, name: m.name, value: `${alias}/${m.id}`, kind: getModelKind(m.raw), caps: liveModelCaps(m.raw) }
+      : { id: m.id, name: m.name, value: `${alias}/${m.id}`, kind: "llm", isCustom: true });
+  }
   const catalog = typed
     ? hardcodedModels.filter((m) => getModelKind(m) === kindFilter)
     : hardcodedModels;
   const catalogIds = new Set(catalog.map((m) => m.id));
-  // Aliases carry no kind. In the chat picker, providers with a catalog only
-  // expose aliases whose name is the model ID (the old Add Model pattern).
-  const aliasModels = typed ? [] : Object.entries(modelAliases).flatMap(([name, value]) => {
-    if (!value.startsWith(`${alias}/`)) return [];
-    const id = value.slice(alias.length + 1);
-    if (catalogIds.has(id) || (catalog.length > 0 && name !== id)) return [];
-    return [{ id, name, value, isCustom: true }];
-  });
-
-  const aliasIds = new Set(aliasModels.map((m) => m.id));
   const registeredModels = customModels
-    .filter((m) => m.providerAlias === alias && !catalogIds.has(m.id) && !aliasIds.has(m.id))
-    .filter((m) => !typed || getModelKind(m) === kindFilter)
+    .filter((m) => m.providerAlias === alias && !catalogIds.has(m.id) && getModelKind(m) === kindFilter)
     .map((m) => ({ id: m.id, name: m.name || m.id, value: `${alias}/${m.id}`, kind: getModelKind(m), isCustom: true }));
 
   const merged = [
     ...applyQoderModelNames(catalog, customModels, alias).map((m) => ({
       id: m.id, name: m.name || m.display_name || m.id, value: `${alias}/${m.id}`, kind: getModelKind(m), caps: liveModelCaps(m),
     })),
-    ...aliasModels,
     ...registeredModels,
   ];
   const seen = new Set();
-  const unique = merged.filter((m) => {
+  return merged.filter((m) => {
     if (seen.has(m.value)) return false;
     seen.add(m.value);
     return true;
   });
-
-  if (kindFilter) return unique;
-  // A custom typed model (for example imageToText) may also be a valid chat target.
-  return unique.filter((m) => m.isCustom || !m.kind || m.kind === "llm");
 }
 
 export const ALL_PROVIDERS = { ...OAUTH_PROVIDERS, ...FREE_PROVIDERS, ...FREE_TIER_PROVIDERS, ...APIKEY_PROVIDERS };
 
 const asArray = (value) => (Array.isArray(value) ? value : []);
+
+// Catalog a provider page starts from: its live catalog where the page uses one,
+// otherwise the static registry, plus supplements such as Kilo's free models.
+function catalogModelsFor(providerId, live) {
+  const liveList = asArray(live[providerId]);
+  if (SUPPLEMENT_PROVIDERS.includes(providerId)) {
+    const base = getModelsByProviderId(providerId);
+    const known = new Set(base.map((m) => m.id));
+    return [...base, ...liveList.filter((m) => !known.has(m.id))];
+  }
+  if (!LIVE_CATALOG_PROVIDERS.includes(providerId)) return getModelsByProviderId(providerId);
+  if (liveList.length > 0 || LIVE_ONLY_PROVIDERS.has(providerId)) return liveList;
+  return getModelsByProviderId(providerId);
+}
 
 /**
  * Build the grouped, ordered, filtered model list shown by the pickers.
@@ -127,7 +130,8 @@ const asArray = (value) => (Array.isArray(value) ? value : []);
  * @param {Array}  [input.providerNodes]  Compatible-provider nodes
  * @param {Array}  [input.customModels]   Rows from /api/models/custom
  * @param {object} [input.disabledModels] alias -> [modelId]
- * @param {object} [input.liveModels]     { cursor: [], cline: [], clinepass: [], zed: [] }
+ * @param {object} [input.liveModels]     live catalogs by provider id (only LIVE_CATALOG_PROVIDERS and SUPPLEMENT_PROVIDERS are used)
+ * @param {object} [input.modelOrders]    storage alias -> model ids saved by the provider page's Test All
  * @returns {Object<string, {name: string, alias: string, color: string, models: Array}>}
  */
 export function buildModelGroups({
@@ -139,6 +143,7 @@ export function buildModelGroups({
   customModels = [],
   disabledModels = {},
   liveModels = {},
+  modelOrders = {},
   providers = ALL_PROVIDERS,
 } = {}) {
   const filteredActiveProviders = asArray(connections).filter(c => c && c.isActive !== false);
@@ -192,12 +197,11 @@ export function buildModelGroups({
     ...compatibleNodeIds,    // Compatible nodes with user-added models
   ].filter((id) => !deactivatedProviderIds.has(id)));
 
-  // Sort by PROVIDER_ORDER
-  const sortedProviderIds = [...providerIdsToShow].sort((a, b) => {
-    const indexA = PROVIDER_ORDER.indexOf(a);
-    const indexB = PROVIDER_ORDER.indexOf(b);
-    return (indexA === -1 ? 999 : indexA) - (indexB === -1 ? 999 : indexB);
-  });
+  // Same top-to-bottom order as dashboard/providers.
+  const displayOrder = new Map(getProviderDisplayOrder({ connections: effectiveConnections, providerNodes: providerNodesSafe })
+    .map((id, index) => [id, index]));
+  const sortedProviderIds = [...providerIdsToShow].sort((a, b) =>
+    (displayOrder.get(a) ?? 999) - (displayOrder.get(b) ?? 999));
 
   sortedProviderIds.forEach((providerId) => {
     const alias = getProviderAlias(providerId);
@@ -253,14 +257,18 @@ export function buildModelGroups({
         // LLM/null kind: merge hardcoded models (e.g. mimo-free → mimo-auto) with user-added models.
         // A passthrough provider can still have a live per-account catalog (commandcode), which
         // replaces the static list the same way it does for the non-passthrough branch below.
-        const liveProviderModels = asArray(live[providerId]);
-        const registeredLlms = customRegisteredModels.filter((m) => !getModelKind(m) || getModelKind(m) === "llm");
-        const seen = new Set([...aliasModels, ...registeredLlms].map((m) => m.value));
-        const hardcoded = (liveProviderModels.length > 0 ? liveProviderModels : getModelsByProviderId(providerId))
+        const liveOnly = LIVE_ONLY_PROVIDERS.has(providerId);
+        // Same order as the provider page: catalog models first, then what the user registered.
+        const hardcoded = catalogModelsFor(providerId, live)
           .filter((m) => !getModelKind(m) || getModelKind(m) === "llm")
-          .map((m) => ({ id: m.id, name: m.name || m.display_name || m.id, value: `${alias}/${m.id}`, kind: getModelKind(m), caps: liveModelCaps(m) }))
+          .map((m) => ({ id: m.id, name: m.name || m.display_name || m.id, value: `${alias}/${m.id}`, kind: getModelKind(m), caps: liveModelCaps(m) }));
+        const seen = new Set(hardcoded.map((m) => m.value));
+        const registeredLlms = liveOnly ? [] : customRegisteredModels
+          .filter((m) => !getModelKind(m) || getModelKind(m) === "llm")
           .filter((m) => !seen.has(m.value));
-        combined = [...registeredLlms, ...aliasModels.filter((m) => !registeredLlms.some((registered) => registered.value === m.value)), ...hardcoded];
+        registeredLlms.forEach((m) => seen.add(m.value));
+        const aliasRows = liveOnly ? [] : aliasModels.filter((m) => !seen.has(m.value));
+        combined = [...hardcoded, ...registeredLlms, ...aliasRows];
       }
 
       if (combined.length > 0) {
@@ -325,12 +333,10 @@ export function buildModelGroups({
         hasModels: mergedModels.length > 0,
       };
     } else {
-      const liveModels = asArray(live[providerId]);
-      const hardcodedModels = liveModels.length > 0
-        ? liveModels
-        : getModelsByProviderId(providerId);
+      const hardcodedModels = catalogModelsFor(providerId, live);
       let allModels = buildStandardProviderModels({
         alias, hardcodedModels, customModels: customModelsSafe, modelAliases: modelAliasesSafe, kindFilter,
+        includeCustom: !LIVE_ONLY_PROVIDERS.has(providerId),
       });
 
       // Provider-as-model fallback: providers that support the kind but have no hardcoded models
@@ -385,6 +391,12 @@ export function buildModelGroups({
       );
       if (group.models.length === 0) delete groups[providerId];
     }
+  });
+
+  // Models keep the order the provider page shows (fastest reply first after Test All).
+  Object.entries(groups).forEach(([providerId, group]) => {
+    const storageAlias = group.isCustom ? providerId : group.alias;
+    group.models = applyModelOrder(group.models, modelOrders?.[storageAlias]);
   });
 
   return groups;

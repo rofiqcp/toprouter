@@ -182,6 +182,12 @@ export async function loadModelTestState(providerAlias) {
   };
 }
 
+// The combo picker, CLI tools and Basic Chat order models like the provider page
+// (saved Test All order). Drop their cached reads as soon as that order changes.
+function notifyModelCatalogChanged() {
+  if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("customModelChanged"));
+}
+
 export async function saveModelTestState(providerAlias, order, results, summary = null) {
   if (typeof window === "undefined" || !providerAlias) return false;
   try {
@@ -199,6 +205,7 @@ export async function saveModelTestState(providerAlias, order, results, summary 
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json().catch(() => null);
     if (data?.success !== true) throw new Error("Database did not confirm save");
+    notifyModelCatalogChanged();
     return true;
   } catch (error) {
     console.log("Error saving model test state to database:", error);
@@ -216,6 +223,7 @@ export async function clearModelTestState(providerAlias) {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json().catch(() => null);
     if (data?.success !== true) throw new Error("Database did not confirm delete");
+    notifyModelCatalogChanged();
     return true;
   } catch (error) {
     console.log("Error clearing model test state from database:", error);

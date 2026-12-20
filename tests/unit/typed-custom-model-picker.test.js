@@ -23,24 +23,33 @@ describe("typed custom model selection", () => {
     },
   );
 
+  // Only providers whose own page lists a live catalog (zed here) substitute it for the static list.
+  const liveProvider = "zed";
+  const liveAlias = "zd";
+  const liveConnection = { provider: liveProvider, isActive: true };
+  const liveModelRow = (id, type, name = id) => ({ providerAlias: liveAlias, id, type, name });
+  const pickLive = (kindFilter, options = {}) =>
+    buildModelGroups({ connections: [liveConnection], kindFilter, ...options })[liveProvider]?.models ?? [];
+
   it("keeps typed registrations when an untyped catalog model or alias shares the ID", () => {
-    const models = pickModels("systemone", {
-      liveModels: { [providerAlias]: [{ id: "shared", name: "Catalog Chat" }] },
-      modelAliases: { aliased: `${providerAlias}/aliased` },
-      customModels: [model("shared", "systemone"), model("aliased", "systemone"), model("disabled", "systemone")],
-      disabledModels: { [providerAlias]: ["disabled"] },
+    const models = pickLive("systemone", {
+      liveModels: { [liveProvider]: [{ id: "shared", name: "Catalog Chat" }] },
+      modelAliases: { aliased: `${liveAlias}/aliased` },
+      customModels: [liveModelRow("shared", "systemone"), liveModelRow("aliased", "systemone"), liveModelRow("disabled", "systemone")],
+      disabledModels: { [liveAlias]: ["disabled"] },
     });
 
     expect(models.map((item) => item.id)).toEqual(["shared", "aliased"]);
   });
 
   it("preserves catalog and alias precedence in the chat picker", () => {
-    const models = pickModels(null, {
-      liveModels: { [providerAlias]: [{ id: "shared", name: "Catalog Chat" }] },
-      modelAliases: { aliased: `${providerAlias}/aliased` },
-      customModels: [model("shared", "systemone"), model("aliased", "systemone"), model("vision", "imageToText")],
+    const models = pickLive(null, {
+      liveModels: { [liveProvider]: [{ id: "shared", name: "Catalog Chat" }] },
+      modelAliases: { aliased: `${liveAlias}/aliased` },
+      customModels: [liveModelRow("shared", "systemone"), liveModelRow("aliased", "systemone"), liveModelRow("vision", "imageToText")],
     });
 
-    expect(models.map((item) => item.name)).toEqual(["Catalog Chat", "aliased", "vision"]);
+    // Same list as the provider page: chat models only (no image-to-text registrations), catalog first.
+    expect(models.map((item) => item.name)).toEqual(["Catalog Chat", "aliased"]);
   });
 });

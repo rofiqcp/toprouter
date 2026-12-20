@@ -4,9 +4,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { consumeChat } from "@/shared/utils/consumeChat";
 import { readDashboard } from "@/shared/utils/dashboardReads";
 import { buildModelGroups } from "@/shared/utils/selectableModels";
+import { fetchLiveCatalogs } from "@/shared/utils/liveCatalogs";
 import { Badge, Button } from "@/shared/components";
-import { getModelsByProviderId } from "@/shared/constants/models";
-import { AI_PROVIDERS, isAnthropicCompatibleProvider, isOpenAICompatibleProvider, resolveProviderId } from "@/shared/constants/providers";
+import { AI_PROVIDERS, isAnthropicCompatibleProvider, isOpenAICompatibleProvider } from "@/shared/constants/providers";
 
 const STORAGE_KEYS = {
   sessions: "basic-chat.sessions",
@@ -43,6 +43,8 @@ function textValue(value) {
   }
   return String(value);
 }
+
+const COMBO_GROUP_ID = "catalog:combo";
 
 function humanize(value = "") {
   return String(value)
@@ -112,24 +114,6 @@ function getProviderLabel(connection) {
   const name = connection?.name;
   if (isNode && name && !/^account\s*\d*$/i.test(name)) return name;
   return humanize(providerId || "provider");
-}
-
-// Combos always come first, then providers alphabetically.
-function sortGroups(groups) {
-  const rank = (group) => (group.providerId === "catalog:combo" ? 0 : 1);
-  return groups.sort((a, b) => rank(a) - rank(b) || a.providerName.localeCompare(b.providerName));
-}
-
-function normalizeStaticModel(model, connection) {
-  if (!model?.id) return null;
-  return {
-    id: `${connection.provider}/${model.id}`,
-    requestModel: `${connection.provider}/${model.id}`,
-    name: model.name || model.id,
-    providerId: connection.provider,
-    providerName: getProviderLabel(connection),
-    source: "static",
-  };
 }
 
 function normalizeLiveModel(model, connection) {
@@ -247,115 +231,50 @@ export default function BasicChatPageClient() {
         } catch { /* local /v1/models remains the fallback */ }
         finally { clearTimeout(providerTimeout); }
 
-        const providerMap = new Map();
+        // The picker mirrors the provider pages: every provider contributes exactly its
+        // Available Models, in the order of the providers page; combos come first.
+        const local = (url) => readDashboard(url, 10000, 4000).catch(() => ({}));
+        const [list, custom, disabled, nodes, aliases, orders, live] = await Promise.all([
+          local("/api/combos"), local("/api/models/custom"), local("/api/models/disabled"),
+          local("/api/provider-nodes"), local("/api/models/alias"), local("/api/models/test-state?scope=orders"),
+          fetchLiveCatalogs(connections, (url) => readDashboard(url, 60000, 8500)),
+        ]);
+        if (cancelled) return;
+        const catalog = buildModelGroups({
+          connections, allConnections, customModels: custom.models, disabledModels: disabled.disabled,
+          providerNodes: nodes.nodes, modelAliases: aliases.aliases, liveModels: live, modelOrders: orders.orders,
+        });
 
-        for (const connection of connections) {
-          const providerId = connection.provider || connection.id;
-          const providerName = getProviderLabel(connection);
-          const providerType = isOpenAICompatibleProvider(providerId)
-            ? "openai-compatible"
-            : isAnthropicCompatibleProvider(providerId)
-              ? "anthropic-compatible"
-              : providerId;
-
-          if (!providerMap.has(providerId)) {
-            providerMap.set(providerId, {
-              providerId,
-              providerName,
-              providerType,
-              connections: [],
-              models: [],
-            });
-          }
-
-          const group = providerMap.get(providerId);
-          group.providerName = group.providerName || providerName;
-          group.providerType = group.providerType || providerType;
-          group.connections.push(connection);
-
-          const staticModels = getModelsByProviderId(providerId)
-            .map((model) => normalizeStaticModel(model, connection))
-            .filter(Boolean);
-          group.models.push(...staticModels);
+        const groups = [];
+        const comboModels = (list.combos || []).filter((combo) => !combo.kind || combo.kind === "llm")
+          .map((combo) => ({
+            id: combo.name, requestModel: combo.name, name: combo.name,
+            providerId: COMBO_GROUP_ID, providerName: "Combos", source: "combo",
+          }));
+        if (comboModels.length > 0) {
+          groups.push({ providerId: COMBO_GROUP_ID, providerName: "Combos", providerType: "gateway", connections: [], models: comboModels });
+        }
+        for (const [providerId, group] of Object.entries(catalog)) {
+          const models = group.models
+            .filter((model) => model.value && !model.isPlaceholder)
+            .map((model) => ({
+              id: model.value, requestModel: model.value, name: model.name || model.id,
+              providerId, providerName: group.name, source: "catalog",
+            }));
+          if (models.length === 0) continue;
+          groups.push({
+            providerId,
+            providerName: group.name,
+            providerType: isOpenAICompatibleProvider(providerId) ? "openai-compatible"
+              : isAnthropicCompatibleProvider(providerId) ? "anthropic-compatible" : providerId,
+            connections: connections.filter((connection) => connection.provider === providerId),
+            models: dedupeModels(models),
+          });
         }
 
-        // Static catalog must render immediately; never make chat startup wait
-        // for dozens of upstream /models calls. Live discovery is opt-in per
-        // provider from the model picker, one connection at a time.
-        const normalized = Array.from(providerMap.values())
-          .map((group) => ({
-            ...group,
-            models: dedupeModels(group.models).sort((a, b) => a.name.localeCompare(b.name)),
-          }))
-          ;
-        sortGroups(normalized);
-
-        if (!cancelled) setProviderGroups(normalized);
-
-        // The public inference endpoint requires an API key. For a dashboard
-        // session reuse the same authenticated catalog sources as the Combo picker.
-        try {
-          // /v1/models is the external, combos-only list; the dashboard always
-          // builds the full catalog from its own authenticated sources.
-          let catalog;
-          if (!cancelled) {
-            const local = url => readDashboard(url, 10000, 4000).catch(() => ({}));
-            const [list, custom, disabled, nodes, aliases, openCodeLive] = await Promise.all([
-              local("/api/combos"), local("/api/models/custom"), local("/api/models/disabled"),
-              local("/api/provider-nodes"), local("/api/models/alias"),
-              // OpenCode Free has no connection row; its live catalog replaces the retired static list.
-              local("/api/providers/opencode/models"),
-            ]);
-            if (cancelled) return;
-            const groups = buildModelGroups({
-              connections, allConnections, customModels: custom.models, disabledModels: disabled.disabled,
-              providerNodes: nodes.nodes, modelAliases: aliases.aliases,
-              liveModels: Array.isArray(openCodeLive?.models) && openCodeLive.models.length ? { opencode: openCodeLive.models } : {},
-            });
-            const data = (list.combos || []).filter(c => !c.kind || c.kind === "llm")
-              .map(c => ({id:c.name, owned_by:"combo"}));
-            for (const [owner, group] of Object.entries(groups)) {
-              for (const model of group.models) {
-                if (!model.isPlaceholder && model.value) data.push({id:model.value, owned_by:group.alias || owner});
-              }
-            }
-            catalog = {data};
-          }
-          if (catalog?.data && Array.isArray(catalog.data) && !cancelled) {
-            const providers = new Map(normalized.map(group => [group.providerId, { ...group, models: [...group.models] }]));
-            const counts = new Map();
-            for (const entry of catalog.data) {
-              const rawId = typeof entry?.id === "string" ? entry.id : "";
-              if (!rawId || rawId.length > 200) continue;
-              const kind = entry.kind;
-              if (kind && !["llm", "chat", "text"].includes(kind)) continue;
-              const owner = String(entry.owned_by || "gateway").slice(0, 64);
-              const cap = owner === "combo" ? Infinity : owner === "custom" ? 50 : 35;
-              const count = counts.get(owner) || 0;
-              if (count >= cap) continue;
-              counts.set(owner, count + 1);
-              const resolved = resolveProviderId(owner);
-              const id = owner === "combo" ? "catalog:combo"
-                : providers.has(resolved) ? resolved : "catalog:" + owner;
-              if (!providers.has(id)) providers.set(id, {
-                providerId: id,
-                providerName: owner === "combo" ? "Combos" : (AI_PROVIDERS[resolved]?.name || humanize(owner)),
-                providerType: "gateway", connections: [], models: [],
-              });
-              providers.get(id).models.push({
-                id: rawId, requestModel: rawId, name: rawId,
-                providerId: id, providerName: providers.get(id).providerName, source: "gateway",
-              });
-            }
-            const groups = sortGroups([...providers.values()]
-              .map(group => ({...group, models:dedupeModels(group.models)}))
-              .filter(group => group.models.length > 0));
-            setProviderGroups(groups);
-            if (!groups.length) setLoadError("No chat models available in the current gateway.");
-          }
-        } catch {
-          // Local gateway catalog may be offline; already captured static
-          // models remain selectable without blocking the UI.
+        if (!cancelled) {
+          setProviderGroups(groups);
+          if (groups.length === 0) setLoadError("No chat models available in the current gateway.");
         }
       } catch (error) {
         if (!cancelled) {
@@ -395,7 +314,7 @@ export default function BasicChatPageClient() {
         .map(model => normalizeLiveModel(model, connection)).filter(Boolean);
       setProviderGroups(previous => previous.map(item => item.providerId !== providerId ? item : ({
         ...item,
-        models: dedupeModels([...item.models, ...live]).sort((a,b)=>a.name.localeCompare(b.name)),
+        models: dedupeModels([...item.models, ...live]),
       })));
       setModelFetching(prev => ({ ...prev, [providerId]: "ready" }));
     } catch {

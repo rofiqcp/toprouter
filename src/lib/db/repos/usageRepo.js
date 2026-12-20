@@ -7,6 +7,7 @@ import { usageKeyIdentity, maskUsageKey } from "../helpers/usageIdentity.js";
 import { getDatabase } from "../driver.js";
 import { parseJson, stringifyJson } from "../helpers/jsonCol.js";
 import { getMeta, setMeta } from "../helpers/metaStore.js";
+import { queueUsageNotification } from "../usageNotify.js";
 
 // Generative streams may legitimately run for multiple minutes: the pending
 // entry expires only after this long WITHOUT activity (handle.touch() refreshes it).
@@ -81,6 +82,12 @@ const pendingCleanupInterval = setInterval(() => {
   }
 }, CLEANUP_INTERVAL_MS);
 if (pendingCleanupInterval.unref) pendingCleanupInterval.unref();
+
+/** A usage row was written by another process: reload the recent list and tell stream clients. */
+export function handleForeignUsageUpdate() {
+  recentRing.initialized = false;
+  scheduleStatsEvent("update", 100);
+}
 
 function scheduleStatsEvent(event, delayMs = 150) {
   const key = event === "update" ? "update" : "pending";
@@ -390,6 +397,8 @@ async function persistRequestUsage(entry,lease) {
       const measuredTotal = Number.isSafeInteger(tokens.total_tokens) && tokens.total_tokens >= 0 ? tokens.total_tokens :
         (Number.isSafeInteger(measuredPrompt) && measuredPrompt >= 0 && Number.isSafeInteger(measuredOutput) && measuredOutput >= 0 ? measuredPrompt + measuredOutput : null);
       await recordAdmissionUsage(tx,lease,cost == null ? null : Math.ceil(cost*1000000),measuredTotal);
+      // Delivered on commit, so other processes (e.g. the one serving the dashboard stream) refresh in realtime.
+      await queueUsageNotification(tx);
       inserted = true;
     });
 

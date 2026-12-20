@@ -45,15 +45,26 @@ describe("GET /v1/models/{id}", () => {
     expect(await response.json()).toEqual(chatModel);
   });
 
-  it("keeps capability-list routes unchanged", async () => {
+  it("lists only combos on capability-list routes for external callers", async () => {
     const imageModel = { id: "image/gpt-image-1", object: "model", owned_by: "image" };
     mocks.buildModelsList.mockResolvedValue([imageModel]);
 
     const response = await GET(new Request("https://router.test/v1/models/image"), params(["image"]));
 
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ object: "list", data: [imageModel] });
+    expect(await response.json()).toEqual({ object: "list", data: [] });
     expect(mocks.buildModelsList).toHaveBeenCalledWith(["image"]);
+  });
+
+  it("keeps capability-list routes complete for internal fetches", async () => {
+    const imageModel = { id: "image/gpt-image-1", object: "model", owned_by: "image" };
+    mocks.buildModelsList.mockResolvedValue([imageModel]);
+
+    const response = await GET(new Request("https://router.test/v1/models/image", {
+      headers: { "x-9r-internal-models-fetch": "1" },
+    }), params(["image"]));
+
+    expect(await response.json()).toEqual({ object: "list", data: [imageModel] });
   });
 
   it("returns an OpenAI-style model_not_found response for an unknown model", async () => {

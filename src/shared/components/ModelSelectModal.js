@@ -9,30 +9,27 @@ import CapacityBadges from "./CapacityBadges";
 import { useModelCaps } from "@/shared/hooks/useModelCaps";
 import { parseSearchQuery, matchesSearch } from "@/shared/utils/modelSearchFilter";
 import { AI_PROVIDERS } from "@/shared/constants/providers";
-import { buildModelGroups, LIVE_CATALOG_PROVIDERS } from "@/shared/utils/selectableModels.js";
+import { buildModelGroups } from "@/shared/utils/selectableModels.js";
+import { getLiveCatalogRequests, mergeCatalogRows } from "@/shared/utils/liveCatalogs";
 
-// Fetch each active account independently; one failed catalog must not hide
-// the other accounts' successful results. Static catalog is the fallback.
-const VIRTUAL_LIVE_CATALOGS = [["opencode", "opencode"]];
-
+// Only providers whose provider page uses a live catalog are fetched (see
+// LIVE_CATALOG_PROVIDERS); each is fetched independently so one failed catalog
+// never hides the others.
 function useLiveProviderModels(isOpen, connections) {
   const [models, setModels] = useState({});
-  const catalogKey = JSON.stringify(connections.filter(c => c?.id && LIVE_CATALOG_PROVIDERS.includes(c.provider))
-    .map(c => [c.provider,c.id]).sort((a,b) => JSON.stringify(a).localeCompare(JSON.stringify(b))));
+  const catalogKey = JSON.stringify(getLiveCatalogRequests(connections));
   useEffect(() => {
     queueMicrotask(() => setModels({}));
     if (!isOpen) return;
     const controller = new AbortController();
-    // No-auth providers have no connection row, so their live catalog is queried
-    // by provider id (OpenCode Free: the static registry only holds retired models).
-    const queue = [...JSON.parse(catalogKey), ...VIRTUAL_LIVE_CATALOGS];
+    const queue = JSON.parse(catalogKey);
     const total = queue.length;
     const rows = [];
     async function worker() {
       while (queue.length && !controller.signal.aborted) {
-        const [provider,id] = queue.shift();
+        const [provider,url] = queue.shift();
         try {
-          const data = await readDashboard("/api/providers/"+encodeURIComponent(id)+"/models",60000,8500);
+          const data = await readDashboard(url,60000,8500);
           rows.push([provider, Array.isArray(data.models) ? data.models : []]);
           schedule();
         } catch { /* Keep static models when a live account is unavailable. */ }
@@ -45,17 +42,7 @@ function useLiveProviderModels(isOpen, connections) {
     function publish() {
       timer = null;
       if (controller.signal.aborted) return;
-      const groups = {};
-      for (const [provider,list] of rows) {
-        const merged = groups[provider] ||= [];
-        const seen = new Set(merged.map(m => m.id));
-        for (const model of list) {
-          if (!model?.id || seen.has(model.id)) continue;
-          seen.add(model.id);
-          merged.push({...model,name:model.name || model.display_name || model.id});
-        }
-      }
-      setModels(groups);
+      setModels(mergeCatalogRows(rows));
     }
     for (let i=0; i<Math.min(3,total); i++) worker();
     return () => {controller.abort();clearTimeout(timer);};
@@ -107,6 +94,7 @@ export default function ModelSelectModal({
   const [providerNodes, setProviderNodes] = useState([]);
   const [customModels, setCustomModels] = useState([]);
   const [disabledModels, setDisabledModels] = useState({});
+  const [modelOrders, setModelOrders] = useState({});
   const liveModelsByProvider = useLiveProviderModels(isOpen, filteredActiveProviders);
 
   useEffect(() => {
@@ -121,6 +109,7 @@ export default function ModelSelectModal({
     load("/api/provider-nodes", "nodes", setProviderNodes, []);
     load("/api/models/custom", "models", setCustomModels, []);
     load("/api/models/disabled", "disabled", setDisabledModels, {});
+    load("/api/models/test-state?scope=orders", "orders", setModelOrders, {});
     return () => { alive = false; };
   }, [isOpen, kindFilter, capFilter]);
 
@@ -128,8 +117,8 @@ export default function ModelSelectModal({
     connections: filteredActiveProviders,
     allConnections: effectiveConnections,
     kindFilter, modelAliases, providerNodes, customModels, disabledModels,
-    liveModels: liveModelsByProvider,
-  }), [filteredActiveProviders,effectiveConnections,kindFilter,modelAliases,providerNodes,customModels,disabledModels,liveModelsByProvider]);
+    liveModels: liveModelsByProvider, modelOrders,
+  }), [filteredActiveProviders,effectiveConnections,kindFilter,modelAliases,providerNodes,customModels,disabledModels,liveModelsByProvider,modelOrders]);
 
   // Filter combos by search query (and hide combos when kindFilter is set — combos are LLM-only by design)
   const filteredCombos = useMemo(() => {
@@ -139,14 +128,7 @@ export default function ModelSelectModal({
   }, [combos, deferredQuery, kindFilter, capFilter]);
 
   const filteredGroups = useMemo(() => {
-  // Sort models alphabetically, with added models floated to top
-  const sortModels = (models) => {
-    const added = models.filter(m => addedModelValues.includes(m.value)).sort((a, b) => a.name.localeCompare(b.name));
-    const rest = models.filter(m => !addedModelValues.includes(m.value)).sort((a, b) => a.name.localeCompare(b.name));
-    return [...added, ...rest];
-  };
-
-  // Filter models by search query
+    // Models keep the order of the provider page; clicking never moves a model.
     const query = parseSearchQuery(deferredQuery);
 
     const filtered = {};
@@ -163,12 +145,12 @@ export default function ModelSelectModal({
       }
       filtered[providerId] = {
         ...group,
-        models: sortModels(models),
+        models,
       };
     });
 
     return filtered;
-  }, [groupedModels, deferredQuery, addedModelValues, capFilter, getCaps]);
+  }, [groupedModels, deferredQuery, capFilter, getCaps]);
 
   const handleSelect = (model) => {
     const value = model?.value || model?.name || model;

@@ -8,7 +8,8 @@ import BaseUrlSelect from "./BaseUrlSelect";
 import { rememberEndpoint } from "./cliEndpointPresets";
 import ApiKeySelect from "./ApiKeySelect";
 import { matchKnownEndpoint } from "./cliEndpointMatch";
-import { buildModelGroups, collectModelValues, LIVE_CATALOG_PROVIDERS } from "@/shared/utils/selectableModels";
+import { buildModelGroups, collectModelValues } from "@/shared/utils/selectableModels";
+import { fetchLiveCatalogs } from "@/shared/utils/liveCatalogs";
 import {
   PI_CONTEXT_WINDOWS,
   PI_MAX_TOKENS,
@@ -257,26 +258,19 @@ export default function GenericCliToolCard({
       }
     };
 
-    const [providersData, aliasData, customData, disabledData] = await Promise.all([
+    const [providersData, aliasData, customData, disabledData, ordersData] = await Promise.all([
       readJson("/api/providers"),
       readJson("/api/models/alias"),
       readJson("/api/models/custom"),
       readJson("/api/models/disabled"),
+      readJson("/api/models/test-state?scope=orders"),
     ]);
 
     const allConnections = providersData?.connections ?? activeProviders ?? [];
     const connections = allConnections.filter((conn) => conn && conn.isActive !== false);
 
-    // Live per-account catalogs (cursor/cline/clinepass/zed) are not in the registry.
-    const liveModels = {};
-    await Promise.all(
-      LIVE_CATALOG_PROVIDERS.map(async (providerId) => {
-        const connectionIds = connections.filter((conn) => conn.provider === providerId).map((conn) => conn.id);
-        if (connectionIds.length === 0) return;
-        const lists = await Promise.all(connectionIds.map((id) => readJson(`/api/providers/${id}/models`)));
-        liveModels[providerId] = lists.flatMap((data) => (Array.isArray(data?.models) ? data.models : []));
-      })
-    );
+    // Live catalogs that the provider pages list (OpenCode Free, Cursor, Zed, Kilo free models).
+    const liveModels = await fetchLiveCatalogs(connections, readJson);
 
     const groups = buildModelGroups({
       connections,
@@ -285,6 +279,7 @@ export default function GenericCliToolCard({
       customModels: customData?.models || [],
       disabledModels: disabledData?.disabled || {},
       liveModels,
+      modelOrders: ordersData?.orders || {},
     });
 
     // Seeds for every model being added: the picker's own row when it carries

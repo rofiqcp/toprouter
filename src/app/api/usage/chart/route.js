@@ -20,12 +20,12 @@ export async function GET(request) {
     const now = Date.now();
     const cached = chartCache.get(period);
     if (searchParams.get("fresh") !== "1" && cached && now - cached.ts < CHART_CACHE_TTL_MS) {
-      return NextResponse.json(cached.data);
+      return NextResponse.json(cached.data, NO_STORE);
     }
 
     const data = await getChartData(period);
     chartCache.set(period, { ts: now, data });
-    return NextResponse.json(data);
+    return NextResponse.json(data, NO_STORE);
   } catch (error) {
     console.error("[API] Failed to get chart data:", error);
     return NextResponse.json({ error: "Failed to fetch chart data" }, { status: 500 });

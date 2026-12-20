@@ -6,6 +6,14 @@ import { buildModelGroups, collectModelValues, NO_AUTH_PROVIDER_IDS, LIVE_CATALO
 // static provider registry over connection rows only, so it dropped every model the
 // picker could still offer — most visibly OpenCode Free (`oc`), a no-auth provider
 // that never owns a connection row and whose usable ids come from /api/models/custom.
+// OpenCode Free lists exactly what its live catalog returns, like the provider page.
+const OPENCODE_LIVE = [
+  { id: "union-alpha", kind: "llm" },
+  { id: "big-pickle", kind: "llm" },
+  { id: "beam-free", kind: "llm" },
+  { id: "muse-spark-1.2-contributor-free", kind: "llm" },
+];
+
 describe("buildModelGroups / collectModelValues for Add All Active Models", () => {
   it("includes a no-auth free provider that has no connection row", () => {
     expect(NO_AUTH_PROVIDER_IDS).toContain("opencode");
@@ -17,10 +25,11 @@ describe("buildModelGroups / collectModelValues for Add All Active Models", () =
         modelAliases: {},
         customModels: [],
         disabledModels: {},
+        liveModels: { opencode: [...OPENCODE_LIVE, { id: "jev-1.13-free", kind: "systemone" }] },
       })
     );
 
-    // Static registry entries for OpenCode Free must survive with zero connections.
+    // Live OpenCode Free rows must survive with zero connections.
     // (jev-1.13-free is kind: "systemone", so the LLM view hides it — picker parity.)
     expect(values).toContain("oc/union-alpha");
     expect(values).toContain("oc/muse-spark-1.2-contributor-free");
@@ -34,11 +43,15 @@ describe("buildModelGroups / collectModelValues for Add All Active Models", () =
     ];
 
     const values = collectModelValues(
-      buildModelGroups({ connections: [], allConnections: [], modelAliases: {}, customModels, disabledModels: {} })
+      buildModelGroups({
+        connections: [], allConnections: [], modelAliases: {}, customModels, disabledModels: {},
+        liveModels: { opencode: OPENCODE_LIVE },
+      })
     );
 
     expect(values).toContain("oc/big-pickle");
-    expect(values).toContain("oc/glm-5.3-flash-free");
+    // Retired custom ids that the live catalog no longer lists are not offered.
+    expect(values).not.toContain("oc/glm-5.3-flash-free");
   });
 
   it("includes user aliases for a passthrough provider", () => {
@@ -49,6 +62,7 @@ describe("buildModelGroups / collectModelValues for Add All Active Models", () =
         modelAliases: { "oc/beam-free": "oc/beam-free" },
         customModels: [],
         disabledModels: {},
+        liveModels: { opencode: OPENCODE_LIVE },
       })
     );
 
@@ -63,6 +77,7 @@ describe("buildModelGroups / collectModelValues for Add All Active Models", () =
         modelAliases: {},
         customModels: [{ providerAlias: "oc", id: "big-pickle", type: "llm" }],
         disabledModels: { oc: ["big-pickle", "union-alpha"] },
+        liveModels: { opencode: OPENCODE_LIVE },
       })
     );
 
@@ -79,6 +94,7 @@ describe("buildModelGroups / collectModelValues for Add All Active Models", () =
         modelAliases: {},
         customModels: [],
         disabledModels: {},
+        liveModels: { opencode: OPENCODE_LIVE },
       })
     );
 
@@ -109,7 +125,10 @@ describe("buildModelGroups / collectModelValues for Add All Active Models", () =
       { providerAlias: "oc", id: "jev-1.13-free", type: "llm" },
     ];
     const values = collectModelValues(
-      buildModelGroups({ connections: [], allConnections: [], modelAliases: {}, customModels, disabledModels: {} })
+      buildModelGroups({
+        connections: [], allConnections: [], modelAliases: {}, customModels, disabledModels: {},
+        liveModels: { opencode: [{ id: "jev-1.13-free", kind: "llm" }] },
+      })
     );
 
     expect(values.filter((value) => value === "oc/jev-1.13-free")).toHaveLength(1);
@@ -164,13 +183,32 @@ describe("live per-account catalogs", () => {
     },
   ];
 
-  it("asks for commandcode and claude as well", () => {
-    expect(LIVE_CATALOG_PROVIDERS).toEqual(
-      expect.arrayContaining(["cursor", "cline", "clinepass", "zed", "claude", "commandcode"])
-    );
+  it("asks only for providers whose own page lists a live catalog", () => {
+    // Everything else (cline, claude, commandcode...) lists the models the user
+    // registered, so the picker must not substitute the full upstream catalog.
+    expect(LIVE_CATALOG_PROVIDERS).toEqual(expect.arrayContaining(["opencode", "cursor", "zed"]));
+    expect(LIVE_CATALOG_PROVIDERS).not.toEqual(expect.arrayContaining(["cline"]));
+    expect(LIVE_CATALOG_PROVIDERS).not.toContain("commandcode");
   });
 
-  it("surfaces a commandcode model under its alias", () => {
+  it("surfaces a live model under its alias with capability data", () => {
+    const groups = buildModelGroups({
+      connections: [{ id: "conn-1", provider: "cursor", isActive: true }],
+      allConnections: [{ id: "conn-1", provider: "cursor", isActive: true }],
+      modelAliases: {},
+      customModels: [],
+      disabledModels: {},
+      liveModels: { cursor: commandcode },
+    });
+
+    const values = collectModelValues(groups);
+    expect(values).toContain("cu/deepseek/deepseek-v4.1-flash-fast");
+
+    const row = groups.cursor.models.find((m) => m.id === "deepseek/deepseek-v4.1-flash-fast");
+    expect(row.caps).toEqual({ vision: true, reasoning: true, contextWindow: 1000000, maxOutput: undefined });
+  });
+
+  it("ignores a full upstream catalog for providers that list only registered models", () => {
     const groups = buildModelGroups({
       connections: [{ id: "conn-1", provider: "commandcode", isActive: true }],
       allConnections: [{ id: "conn-1", provider: "commandcode", isActive: true }],
@@ -180,11 +218,7 @@ describe("live per-account catalogs", () => {
       liveModels: { commandcode },
     });
 
-    const values = collectModelValues(groups);
-    expect(values).toContain("cmc/deepseek/deepseek-v4.1-flash-fast");
-
-    const row = groups.commandcode.models.find((m) => m.id === "deepseek/deepseek-v4.1-flash-fast");
-    expect(row.caps).toEqual({ vision: true, reasoning: true, contextWindow: 1000000, maxOutput: undefined });
+    expect(collectModelValues(groups)).not.toContain("cmc/deepseek/deepseek-v4.1-flash-fast");
   });
 
   it("keeps providers whose catalog rows carry no capability fields", () => {
@@ -207,10 +241,10 @@ describe("live per-account catalogs", () => {
 describe("live rows carry the provider's capability data through to caps", () => {
   it("passes thinking_levels on, so a card can map real levels", () => {
     const groups = buildModelGroups({
-      connections: [{ id: "c1", provider: "commandcode", isActive: true }],
-      allConnections: [{ id: "c1", provider: "commandcode", isActive: true }],
+      connections: [{ id: "c1", provider: "cursor", isActive: true }],
+      allConnections: [{ id: "c1", provider: "cursor", isActive: true }],
       liveModels: {
-        commandcode: [
+        cursor: [
           {
             id: "deepseek/deepseek-v4.1-flash-fast",
             name: "DeepSeek V4.1 Flash Fast",
@@ -223,7 +257,7 @@ describe("live rows carry the provider's capability data through to caps", () =>
       },
     });
 
-    const row = groups.commandcode.models.find((m) => m.value === "cmc/deepseek/deepseek-v4.1-flash-fast");
+    const row = groups.cursor.models.find((m) => m.value === "cu/deepseek/deepseek-v4.1-flash-fast");
     expect(row.caps.thinking_levels).toEqual(["none", "low", "high", "max"]);
   });
 

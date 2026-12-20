@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import {
   deleteModelTestState,
+  getAllModelTestStates,
   getModelTestState,
   setModelTestState,
 } from "@/lib/localDb";
@@ -80,11 +81,27 @@ function cleanState(body, providerAlias) {
   return { order, results, summary: cleanSummary(body?.summary) };
 }
 
+// Saved model order per provider (fastest reply first), keyed by storage alias.
+// The model pickers use it to list models in the same order as the provider page.
+async function getAllOrders() {
+  const states = await getAllModelTestStates();
+  const orders = {};
+  for (const [providerAlias, state] of Object.entries(states)) {
+    if (Array.isArray(state?.order) && state.order.length > 0) orders[providerAlias] = state.order;
+  }
+  return orders;
+}
+
 export async function GET(request) {
   try {
-    const providerAlias = cleanProviderAlias(
-      new URL(request.url).searchParams.get("providerAlias"),
-    );
+    const params = new URL(request.url).searchParams;
+    if (params.get("scope") === "orders") {
+      return NextResponse.json(
+        { orders: await getAllOrders() },
+        { headers: { "Cache-Control": "no-store" } },
+      );
+    }
+    const providerAlias = cleanProviderAlias(params.get("providerAlias"));
     if (!providerAlias) {
       return NextResponse.json({ error: "providerAlias required" }, { status: 400 });
     }
