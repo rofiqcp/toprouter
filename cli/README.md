@@ -8,11 +8,11 @@
 [![Downloads](https://img.shields.io/npm/dm/toprouter.svg)](https://www.npmjs.com/package/toprouter)
 [![Docker Pulls](https://img.shields.io/docker/pulls/decolua/toprouter.svg?logo=docker&label=Docker%20pulls)](https://hub.docker.com/r/decolua/toprouter)
 [![GHCR](https://img.shields.io/badge/GHCR-decolua%2Ftoprouter-blue?logo=github)](https://github.com/decolua/toprouter/pkgs/container/toprouter)
-[![License](https://img.shields.io/npm/l/toprouter.svg)](https://github.com/decolua/toprouter/blob/main/LICENSE)
+[![License](https://img.shields.io/npm/l/toprouter.svg)](https://github.com/rofiqcp/toprouter/blob/main/LICENSE)
 
 <a href="https://trendshift.io/repositories/22628" target="_blank"><img src="https://trendshift.io/api/badge/repositories/22628" alt="decolua%2Ftoprouter | Trendshift" style="width: 250px; height: 55px;" width="250" height="55"/></a>
 
-[🌐 Website](https://toprouter.com) • [📖 Full Docs](https://github.com/decolua/toprouter)
+[🌐 Website](https://toprouter.com) • [📖 Full Docs](https://github.com/rofiqcp/toprouter)
 
 ---
 
@@ -110,8 +110,8 @@ Any tool supporting OpenAI/Claude-compatible API works.
 
 Full docs, advanced setup, video tutorials & development guide:
 
-- **GitHub**: https://github.com/decolua/toprouter
-- **Full README**: https://github.com/decolua/toprouter/blob/main/app/README.md
+- **GitHub**: https://github.com/rofiqcp/toprouter
+- **Full README**: https://github.com/rofiqcp/toprouter/blob/main/README.md
 - **Website**: https://toprouter.com
 
 ---
