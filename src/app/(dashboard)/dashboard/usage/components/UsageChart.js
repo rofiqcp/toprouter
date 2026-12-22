@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useRef } from "react";
 import PropTypes from "prop-types";
 import {
   AreaChart,
@@ -19,31 +19,33 @@ import { fmtCompactTokens as fmtTokens } from "./tokenDisplay.js";
 const fmtCost = (n) => `$${(n || 0).toFixed(4)}`;
 
 export default function UsageChart({ period = "7d", refreshKey = 0 }) {
-  const [data, setData] = useState([]);
-  const [loading, setLoading] = useState(true);
+  // Data stays on screen during live refreshes; only a period change shows "Loading...".
+  const [loaded, setLoaded] = useState({ period: null, data: [] });
   const [viewMode, setViewMode] = useState("tokens");
-
-  const fetchData = useCallback(async (signal) => {
-    setLoading(true);
-    try {
-      const res = await fetch("/api/usage/chart?period=" + encodeURIComponent(period) + (refreshKey ? "&fresh=1" : ""), { cache: "no-store", signal });
-      if (res.ok) {
-        const json = await res.json();
-        if (!signal.aborted) setData(json);
-      }
-    } catch (e) {
-      if (e.name !== "AbortError") console.error("Failed to fetch chart data:", e);
-    } finally {
-      if (!signal.aborted) setLoading(false);
-    }
-  }, [period, refreshKey]);
+  const requestRef = useRef({ period, seq: 0, applied: 0 });
 
   useEffect(() => {
-    const controller = new AbortController();
-    queueMicrotask(() => { if (!controller.signal.aborted) fetchData(controller.signal); });
-    return () => controller.abort();
-  }, [fetchData]);
+    const state = requestRef.current;
+    state.period = period;
+    const seq = ++state.seq;
+    // Live refreshes are never aborted by the next one (continuous traffic would
+    // starve the chart); stale or out-of-order responses are dropped instead.
+    fetch("/api/usage/chart?period=" + encodeURIComponent(period) + (refreshKey ? "&fresh=1" : ""), { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : Promise.reject(new Error("HTTP " + res.status))))
+      .then((json) => {
+        if (!Array.isArray(json) || period !== state.period || seq < state.applied) return;
+        state.applied = seq;
+        setLoaded({ period, data: json });
+      })
+      .catch((e) => {
+        console.error("Failed to fetch chart data:", e);
+        if (period !== state.period) return;
+        setLoaded((prev) => (prev.period === period ? prev : { period, data: [] }));
+      });
+  }, [period, refreshKey]);
 
+  const loading = loaded.period !== period;
+  const data = loaded.data;
   const hasData = data.some((d) => d.tokens > 0 || d.cost > 0);
 
   return (

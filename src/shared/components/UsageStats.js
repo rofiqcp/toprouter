@@ -328,6 +328,7 @@ export default function UsageStats({ period: periodProp, setPeriod: setPeriodPro
   const [refreshVersion, setRefreshVersion] = useState(0);
   const [streamStatus, setStreamStatus] = useState("connecting");
   const refreshTimerRef = useRef(null);
+  const liveRefreshRef = useRef({ running: false, dirty: false, mounted: false });
   const [loading, setLoading] = useState(true);
   const [fetching, setFetching] = useState(false);
   const [tableView, setTableView] = useState("model");
@@ -337,6 +338,7 @@ export default function UsageStats({ period: periodProp, setPeriod: setPeriodPro
   const isInitialLoad = useRef(true);
   const period = periodProp ?? periodLocal;
   const setPeriod = setPeriodProp ?? setPeriodLocal;
+  const periodRef = useRef(period);
 
   // Fetch connected providers once, deduplicate by provider type
   // Always include noAuth free providers (e.g. opencode) regardless of connections
@@ -370,8 +372,40 @@ export default function UsageStats({ period: periodProp, setPeriod: setPeriodPro
       .catch(() => {});
   }, []);
 
-  // Full stats refresh only on a period change or request completion.
+  // Live refresh after request completion. Single-flight: a refresh in progress is
+  // never aborted by the next event (continuous traffic would starve the page);
+  // events arriving meanwhile trigger exactly one follow-up refresh.
+  const refreshLive = useCallback(async () => {
+    const job = liveRefreshRef.current;
+    if (job.running) {
+      job.dirty = true;
+      return;
+    }
+    job.running = true;
+    try {
+      do {
+        job.dirty = false;
+        const requested = periodRef.current;
+        try {
+          const r = await fetch("/api/usage/stats?period=" + encodeURIComponent(requested) + "&fresh=1", { cache: "no-store" });
+          const data = r.ok ? await r.json() : null;
+          if (!job.mounted) return;
+          if (data && requested === periodRef.current) {
+            setPeriodStats(data);
+            setRefreshVersion((v) => v + 1);
+          }
+        } catch (error) {
+          console.error("[usage] Live stats refresh failed:", error);
+        }
+      } while (job.dirty && job.mounted);
+    } finally {
+      job.running = false;
+    }
+  }, []);
+
+  // Period change: load that period.
   useEffect(() => {
+    periodRef.current = period;
     const controller = new AbortController();
     if (isInitialLoad.current) {
       isInitialLoad.current = false;
@@ -379,8 +413,7 @@ export default function UsageStats({ period: periodProp, setPeriod: setPeriodPro
     } else {
       setFetching(true);
     }
-    fetch("/api/usage/stats?period=" + encodeURIComponent(period) +
-      (refreshVersion ? "&fresh=1" : ""), {
+    fetch("/api/usage/stats?period=" + encodeURIComponent(period), {
       cache: "no-store", signal: controller.signal,
     })
       .then((r) => r.ok ? r.json() : null)
@@ -400,11 +433,13 @@ export default function UsageStats({ period: periodProp, setPeriod: setPeriodPro
         }
       });
     return () => controller.abort();
-  }, [period, refreshVersion]);
+  }, [period]);
 
   // Events originate from the actual provider proxy (TopRouter backend), never the
   // frontend process. Keep live activity independent of slower period requests.
   useEffect(() => {
+    const liveJob = liveRefreshRef.current;
+    liveJob.mounted = true;
     const es = new EventSource("/api/usage/stream");
     const visibleUntil = new Map();
     let timer;
@@ -419,7 +454,7 @@ export default function UsageStats({ period: periodProp, setPeriod: setPeriodPro
       if (refreshTimerRef.current) return;
       refreshTimerRef.current = setTimeout(() => {
         refreshTimerRef.current = null;
-        setRefreshVersion((v) => v + 1);
+        void refreshLive();
       }, 450);
     };
 
@@ -536,6 +571,7 @@ export default function UsageStats({ period: periodProp, setPeriod: setPeriodPro
     }, SAFETY_REFRESH_MS);
 
     return () => {
+      liveJob.mounted = false;
       clearInterval(safetyPoll);
       clearTimeout(timer);
       clearTimeout(refreshTimerRef.current);
@@ -546,7 +582,7 @@ export default function UsageStats({ period: periodProp, setPeriod: setPeriodPro
       es.removeEventListener("usage-updated", scheduleRefresh);
       es.close();
     };
-  }, []);
+  }, [refreshLive]);
 
   const toggleSort = useCallback((tableType, field) => {
     const params = new URLSearchParams(searchParams.toString());

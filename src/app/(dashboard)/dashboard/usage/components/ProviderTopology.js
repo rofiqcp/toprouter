@@ -33,23 +33,30 @@ function getProviderImageUrl(providerId) {
   return getProviderIconSrc(providerId);
 }
 
+// With many providers fitView zooms far out; scale active elements back up so
+// in-flight traffic stays visible.
+const useActivityScale = () => useStore((s) => Math.min(3, Math.max(1, Math.round(10 / s.transform[2]) / 10)));
+
 // Custom provider node - rectangle with image + name
 function ProviderNode({ data }) {
   const { label, color, imageUrl, textIcon, active } = data;
   const [imgError, setImgError] = useState(false);
+  const scale = useActivityScale();
   return (
+    <>
+      <Handle type="target" position={Position.Top} id="top" className="!bg-transparent !border-0 !w-0 !h-0" />
+      <Handle type="target" position={Position.Bottom} id="bottom" className="!bg-transparent !border-0 !w-0 !h-0" />
+      <Handle type="target" position={Position.Left} id="left" className="!bg-transparent !border-0 !w-0 !h-0" />
+      <Handle type="target" position={Position.Right} id="right" className="!bg-transparent !border-0 !w-0 !h-0" />
     <div
       className="flex items-center gap-2.5 px-4 py-2.5 rounded-[14px] border bg-surface transition-[border-color,box-shadow] duration-300"
       style={{
         borderColor: active ? color : "var(--color-border)",
         boxShadow: active ? `0 0 0 3px ${color}18, 0 0 22px ${color}38` : "none",
         minWidth: "150px",
+        transform: active ? `scale(${Math.min(2.2, scale)})` : undefined,
       }}
     >
-      <Handle type="target" position={Position.Top} id="top" className="!bg-transparent !border-0 !w-0 !h-0" />
-      <Handle type="target" position={Position.Bottom} id="bottom" className="!bg-transparent !border-0 !w-0 !h-0" />
-      <Handle type="target" position={Position.Left} id="left" className="!bg-transparent !border-0 !w-0 !h-0" />
-      <Handle type="target" position={Position.Right} id="right" className="!bg-transparent !border-0 !w-0 !h-0" />
 
       {/* Provider icon */}
       <div
@@ -88,6 +95,7 @@ function ProviderNode({ data }) {
         </span>
       )}
     </div>
+    </>
   );
 }
 
@@ -173,6 +181,7 @@ function TopologyEdge({
   const reduceMotion = !!data?.reduceMotion;
   const stroke = style.stroke || "var(--color-border)";
   const gradientId = `topology-gradient-${id}`;
+  const scale = useActivityScale();
 
   if (!active) {
     return <BaseEdge id={id} path={edgePath} style={{ ...style, stroke }} />;
@@ -199,7 +208,7 @@ function TopologyEdge({
         d={edgePath}
         fill="none"
         stroke={`url(#${gradientId})`}
-        strokeWidth={10}
+        strokeWidth={10 * scale}
         strokeOpacity={0.32}
         strokeLinecap="round"
         className={reduceMotion ? undefined : "topology-edge-halo"}
@@ -209,7 +218,7 @@ function TopologyEdge({
         d={edgePath}
         fill="none"
         stroke={`url(#${gradientId})`}
-        strokeWidth={5}
+        strokeWidth={5 * scale}
         strokeOpacity={0.9}
         strokeLinecap="round"
         className={reduceMotion ? undefined : "topology-edge-plasma"}
@@ -218,7 +227,7 @@ function TopologyEdge({
       <BaseEdge
         id={id}
         path={edgePath}
-        style={{ stroke: "#f8fafc", strokeWidth: 2.4, opacity: 1 }}
+        style={{ stroke: "#f8fafc", strokeWidth: 2.4 * scale, opacity: 1 }}
         className={reduceMotion ? undefined : "topology-edge-kame"}
       />
       {!reduceMotion && (
@@ -227,7 +236,7 @@ function TopologyEdge({
           {Array.from({ length: KAME_PARTICLE_COUNT }, (_, i) => (
             <circle
               key={`${id}-p-${i}`}
-              r={i % 2 === 0 ? 4 : 2.5}
+              r={(i % 2 === 0 ? 5 : 3.5) * scale}
               fill={i % 3 === 0 ? "#fde047" : i % 3 === 1 ? "#67e8f9" : "#fff"}
               opacity={0.95}
             >
@@ -236,7 +245,7 @@ function TopologyEdge({
           ))}
           {/* Electric sparks */}
           {Array.from({ length: SPARK_COUNT }, (_, i) => (
-            <circle key={`${id}-s-${i}`} r={1.8} fill="#e0f2fe" opacity={0}>
+            <circle key={`${id}-s-${i}`} r={1.8 * scale} fill="#e0f2fe" opacity={0}>
               <animate
                 attributeName="opacity"
                 values="0;1;0;0;1;0"
@@ -374,6 +383,7 @@ function buildLayout(providers, activeSet, errorSet, reduceMotion = false) {
       position: { x: cx - nodeW / 2, y: cy - nodeH / 2 },
       data,
       draggable: false,
+      zIndex: active ? 10 : 0,
     });
 
     edges.push({
@@ -384,6 +394,7 @@ function buildLayout(providers, activeSet, errorSet, reduceMotion = false) {
       target: nodeId,
       targetHandle,
       animated: false,
+      zIndex: active ? 5 : 0,
       data: { active, reduceMotion },
       style: edgeStyle(active, error),
     });

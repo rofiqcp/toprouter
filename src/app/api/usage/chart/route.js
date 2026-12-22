@@ -3,6 +3,11 @@ import { getChartData } from "@/lib/usageDb";
 
 const VALID_PERIODS = new Set(["today", "24h", "7d", "30d", "60d"]);
 
+export const dynamic = "force-dynamic";
+
+// Live analytics must never be served from a browser, CDN or proxy cache.
+const NO_STORE = { headers: { "Cache-Control": "no-store, max-age=0" } };
+
 // In-memory cache (per server instance) so thousands of dashboard users don't
 // all hit Postgres at once. 60s TTL is plenty for usage analytics.
 const CHART_CACHE_TTL_MS = 5 * 1000;
