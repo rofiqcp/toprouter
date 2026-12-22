@@ -802,6 +802,9 @@ export async function getUsageStats(period = "all") {
   }
 
   stats.totalRequests = Object.values(stats.byProvider).reduce((sum, p) => sum + (p.requests || 0), 0);
+  // Custom provider nodes are keyed by generated ids; label them by node name.
+  for (const [id, entry] of Object.entries(stats.byProvider)) entry.name = providerNodeNameMap[id] || id;
+
   return stats;
 }
 

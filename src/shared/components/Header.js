@@ -238,7 +238,7 @@ export default function Header({ onMenuClick, showMenuButton = true, menuOpen = 
   };
 
   return (
-    <header className="shrink-0 flex flex-wrap md:flex-nowrap items-center justify-between gap-x-2 gap-y-2 px-3 sm:px-4 lg:px-6 py-2 z-20">
+    <header className="shrink-0 flex flex-wrap xl:flex-nowrap items-center justify-between gap-x-2 gap-y-2 px-3 sm:px-4 lg:px-6 py-2 z-20">
       {/* Mobile menu button */}
       <div className="flex items-center gap-3 lg:hidden shrink-0">
         {showMenuButton && (
@@ -387,7 +387,7 @@ function HeaderSearch() {
   if (!visible) return null;
 
   return (
-    <div className="relative order-last w-full md:order-none md:w-[220px] md:shrink-0">
+    <div className="relative order-last w-full xl:order-none xl:w-[220px] xl:shrink-0">
       <span className="material-symbols-outlined absolute left-2.5 top-1/2 -translate-y-1/2 text-text-muted pointer-events-none" style={{ fontSize: "18px" }}>
         search
       </span>

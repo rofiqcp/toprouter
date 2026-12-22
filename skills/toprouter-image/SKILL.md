@@ -5,7 +5,7 @@ description: Generate images via TopRouter /v1/images/generations using OpenAI /
 
 # TopRouter — Image Generation
 
-Requires `NINEROUTER_URL` (and `NINEROUTER_KEY` if auth enabled). See https://raw.githubusercontent.com/decolua/toprouter/refs/heads/master/skills/toprouter/SKILL.md for setup.
+Requires `NINEROUTER_URL` (and `NINEROUTER_KEY` if auth enabled). See https://raw.githubusercontent.com/rofiqcp/toprouter/refs/heads/main/skills/toprouter/SKILL.md for setup.
 
 ## Discover
 

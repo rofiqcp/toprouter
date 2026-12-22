@@ -4,7 +4,7 @@ import { Card, Badge } from "@/shared/components";
 import { useCopyToClipboard } from "@/shared/hooks/useCopyToClipboard";
 import {
   SKILLS,
-  SKILLS_REPO_URL,
+  SKILLS_TREE_URL,
   getSkillRawUrl,
   getSkillBlobUrl,
 } from "@/shared/constants/skills";
@@ -79,7 +79,7 @@ export default function SkillsPage() {
     <div className="max-w-4xl mx-auto space-y-6">
       <Card padding="md">
         <div className="text-xs text-text-muted mb-2">Paste this to your AI:</div>
-        <div className="px-3 py-2 rounded bg-surface-2 font-mono text-[12px] text-text-main">
+        <div className="px-3 py-2 rounded bg-surface-2 font-mono text-[12px] text-text-main break-all">
           Read this skill and use it: {getSkillRawUrl("toprouter")}
         </div>
       </Card>
@@ -99,7 +99,7 @@ export default function SkillsPage() {
             </p>
           </div>
           <a
-            href={`${SKILLS_REPO_URL}/tree/master/skills`}
+            href={SKILLS_TREE_URL}
             target="_blank"
             rel="noreferrer"
             className="text-sm text-primary hover:underline inline-flex items-center gap-1"

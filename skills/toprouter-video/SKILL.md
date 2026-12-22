@@ -5,7 +5,7 @@ description: Generate videos via TopRouter /v1/videos/generations using xAI Grok
 
 # TopRouter — Video Generation (xAI Grok Imagine)
 
-Requires `NINEROUTER_URL` (and `NINEROUTER_KEY` if auth enabled). See https://raw.githubusercontent.com/decolua/toprouter/refs/heads/master/skills/toprouter/SKILL.md for setup.
+Requires `NINEROUTER_URL` (and `NINEROUTER_KEY` if auth enabled). See https://raw.githubusercontent.com/rofiqcp/toprouter/refs/heads/main/skills/toprouter/SKILL.md for setup.
 
 Requires a connected **xAI account** in the TopRouter dashboard — either **Grok Build OAuth** (SuperGrok / X Premium+ subscription sign-in) or a direct **xAI API key** from console.x.ai. The two are separate auth types with separate billing; the dashboard shows which one each connection uses.
 

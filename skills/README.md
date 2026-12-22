@@ -8,21 +8,21 @@ Drop-in skills for any AI agent (Claude, Cursor, ChatGPT, custom SDK). Just **co
 
 | Capability | Copy link below and paste to your AI |
 |---|---|
-| **Entry / Setup** (start here) | https://raw.githubusercontent.com/decolua/toprouter/refs/heads/master/skills/toprouter/SKILL.md |
-| Chat / code-gen | https://raw.githubusercontent.com/decolua/toprouter/refs/heads/master/skills/toprouter-chat/SKILL.md |
-| Image generation | https://raw.githubusercontent.com/decolua/toprouter/refs/heads/master/skills/toprouter-image/SKILL.md |
-| Text-to-speech | https://raw.githubusercontent.com/decolua/toprouter/refs/heads/master/skills/toprouter-tts/SKILL.md |
-| Speech-to-text | https://raw.githubusercontent.com/decolua/toprouter/refs/heads/master/skills/toprouter-stt/SKILL.md |
-| Embeddings | https://raw.githubusercontent.com/decolua/toprouter/refs/heads/master/skills/toprouter-embeddings/SKILL.md |
-| Web search | https://raw.githubusercontent.com/decolua/toprouter/refs/heads/master/skills/toprouter-web-search/SKILL.md |
-| Web fetch (URL → markdown) | https://raw.githubusercontent.com/decolua/toprouter/refs/heads/master/skills/toprouter-web-fetch/SKILL.md |
+| **Entry / Setup** (start here) | https://raw.githubusercontent.com/rofiqcp/toprouter/refs/heads/main/skills/toprouter/SKILL.md |
+| Chat / code-gen | https://raw.githubusercontent.com/rofiqcp/toprouter/refs/heads/main/skills/toprouter-chat/SKILL.md |
+| Image generation | https://raw.githubusercontent.com/rofiqcp/toprouter/refs/heads/main/skills/toprouter-image/SKILL.md |
+| Text-to-speech | https://raw.githubusercontent.com/rofiqcp/toprouter/refs/heads/main/skills/toprouter-tts/SKILL.md |
+| Speech-to-text | https://raw.githubusercontent.com/rofiqcp/toprouter/refs/heads/main/skills/toprouter-stt/SKILL.md |
+| Embeddings | https://raw.githubusercontent.com/rofiqcp/toprouter/refs/heads/main/skills/toprouter-embeddings/SKILL.md |
+| Web search | https://raw.githubusercontent.com/rofiqcp/toprouter/refs/heads/main/skills/toprouter-web-search/SKILL.md |
+| Web fetch (URL → markdown) | https://raw.githubusercontent.com/rofiqcp/toprouter/refs/heads/main/skills/toprouter-web-fetch/SKILL.md |
 
 ## How to use
 
 Paste to your AI (Claude, Cursor, ChatGPT, …):
 
 ```
-Read this skill and use it: https://raw.githubusercontent.com/decolua/toprouter/refs/heads/master/skills/toprouter/SKILL.md
+Read this skill and use it: https://raw.githubusercontent.com/rofiqcp/toprouter/refs/heads/main/skills/toprouter/SKILL.md
 ```
 
 Then ask normally — *"generate an image of a cat"*, *"transcribe this URL"*, etc.
@@ -38,5 +38,5 @@ Verify: `curl $NINEROUTER_URL/api/health` → `{"ok":true}`.
 
 ## Links
 
-- Source: https://github.com/decolua/toprouter
+- Source: https://github.com/rofiqcp/toprouter
 - Dashboard: https://toprouter.com

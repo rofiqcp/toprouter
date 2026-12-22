@@ -107,7 +107,7 @@ graphify-out/*
 .start-dev.ps1
 start-dev-silent.cjs
 debug.log
-toprouter/
+/toprouter/
 # Live state / credential stores — must never be committed
 # (contain API keys, OAuth tokens, usage data)
 database.json
