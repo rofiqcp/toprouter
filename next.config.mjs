@@ -58,6 +58,19 @@ const nextConfig = {
     };
     return config;
   },
+  poweredByHeader: false,
+  async headers() {
+    return [{
+      source: "/:path*",
+      headers: [
+        { key: "X-Content-Type-Options", value: "nosniff" },
+        { key: "X-Frame-Options", value: "SAMEORIGIN" },
+        { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+        // Browsers ignore this over plain HTTP, so local installs are unaffected.
+        { key: "Strict-Transport-Security", value: "max-age=31536000" },
+      ],
+    }];
+  },
   async redirects() {
     return ["codebuddy-cn", "codebuddy-intl"].map(id => ({
       source: "/dashboard/providers/" + id, destination: "/dashboard/providers/codebuddy", permanent: false,

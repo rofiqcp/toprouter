@@ -121,6 +121,19 @@ export async function handleStreamingResponse({ providerResponse, provider, mode
   const encodeTerminal = isResponsesPassthrough
     ? buildAbortedResponsesTerminalBytes
     : (message) => buildStreamErrorBytes(HTTP_STATUS.GATEWAY_TIMEOUT, message, sourceFormat);
+  // Closes the "pending" record of a stream that did not finish on its own.
+  const saveFailedStream = (error, status) => saveRequestDetail(buildRequestDetail({
+    provider, model, connectionId,
+    latency: { ttft: 0, total: Date.now() - requestStartTime },
+    tokens: { prompt_tokens: 0, completion_tokens: 0 },
+    request: extractRequestConfig(body, stream),
+    providerRequest: finalBody || translatedBody || null,
+    providerResponse: "[Streaming aborted; raw response unavailable]",
+    traceProviderResponse: traceContext?.streamCapture ? { ...traceContext.streamCapture } : null,
+    traceContext: { ...traceContext, upstreamStatus: status },
+    response: { error, status, type: "streaming" },
+    status: "error",
+  }, { id: streamDetailId })).catch(() => {});
   const onAbortTerminal = (message) => {
     const terminal = traceContext?.streamTerminalState;
     if (terminal?.status === "success" || terminal?.status === "error") {
@@ -129,18 +142,7 @@ export async function handleStreamingResponse({ providerResponse, provider, mode
     if (terminal) terminal.status = "error";
     markTrace(traceContext, "stream_aborted", HTTP_STATUS.GATEWAY_TIMEOUT);
     try { onRoutingFailed?.({status:504}); } catch { /* do not affect streams */ }
-    saveRequestDetail(buildRequestDetail({
-      provider, model, connectionId,
-      latency: { ttft: 0, total: Date.now() - requestStartTime },
-      tokens: { prompt_tokens: 0, completion_tokens: 0 },
-      request: extractRequestConfig(body, stream),
-      providerRequest: finalBody || translatedBody || null,
-      providerResponse: "[Streaming aborted; raw response unavailable]",
-      traceProviderResponse: traceContext?.streamCapture ? { ...traceContext.streamCapture } : null,
-      traceContext: { ...traceContext, upstreamStatus: HTTP_STATUS.GATEWAY_TIMEOUT },
-      response: { error: String(message || "Stream aborted").slice(0, 500), status: HTTP_STATUS.GATEWAY_TIMEOUT, type: "streaming" },
-      status: "error",
-    }, { id: streamDetailId })).catch(() => {});
+    saveFailedStream(String(message || "Stream aborted").slice(0, 500), HTTP_STATUS.GATEWAY_TIMEOUT);
     return encodeTerminal(message);
   };
   const stallTimeoutMs = PROVIDERS[provider]?.stallTimeoutMs || STREAM_STALL_TIMEOUT_MS;
@@ -176,6 +178,13 @@ export async function handleStreamingResponse({ providerResponse, provider, mode
     status: "pending"
   }, { id: streamDetailId })).catch(err => {
     console.error("[RequestDetail] Failed to save streaming request:", err.message);
+  });
+  streamController?.onClientDisconnect?.(() => {
+    const terminal = traceContext?.streamTerminalState;
+    if (!terminal || terminal.status !== "pending") return;
+    terminal.status = "error";
+    markTrace(traceContext, "client_stream_cancelled");
+    saveFailedStream("Client disconnected", 499);
   });
 
   return {

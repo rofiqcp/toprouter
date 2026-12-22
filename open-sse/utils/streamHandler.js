@@ -20,13 +20,20 @@ export function createStreamController({ onDisconnect, onError, onFinish, onActi
   const startTime = Date.now();
   let disconnected = false;
   let abortTimeout = null;
+  let clientGone = false;
+  let clientGoneListener = null;
+  const notifyClientGone = (reason) => {
+    clientGone = true;
+    clientGoneListener?.();
+    onDisconnect?.({ reason, duration: Date.now() - startTime });
+  };
   const onAbort = () => {
     if (disconnected) return;
     disconnected = true;
     onFinish?.();
     cleanup();
     abortController.abort();
-    onDisconnect?.({ reason: "client_aborted", duration: Date.now() - startTime });
+    notifyClientGone("client_aborted");
   };
   function cleanup() {
     signal?.removeEventListener("abort", onAbort);
@@ -67,7 +74,13 @@ export function createStreamController({ onDisconnect, onError, onFinish, onActi
         abortController.abort();
       }, 500);
 
-      onDisconnect?.({ reason, duration: Date.now() - startTime });
+      notifyClientGone(reason);
+    },
+
+    // Runs when the client leaves before the stream ends, at once if it already has.
+    onClientDisconnect: (listener) => {
+      clientGoneListener = listener;
+      if (clientGone) listener();
     },
 
     // Call when stream completes normally (no line here — "📊 done" is authoritative)
