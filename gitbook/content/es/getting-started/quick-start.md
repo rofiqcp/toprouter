@@ -243,5 +243,5 @@ Rutina diaria:
 ## ¿Necesitas ayuda?
 
 - **Sitio web**: [toprouter.com](https://toprouter.com)
-- **GitHub**: [github.com/decolua/toprouter](https://github.com/decolua/toprouter)
-- **Issues**: [github.com/decolua/toprouter/issues](https://github.com/decolua/toprouter/issues)
+- **GitHub**: [github.com/rofiqcp/toprouter](https://github.com/rofiqcp/toprouter)
+- **Issues**: [github.com/rofiqcp/toprouter/issues](https://github.com/rofiqcp/toprouter/issues)

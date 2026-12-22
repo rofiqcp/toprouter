@@ -16,7 +16,7 @@
 ### 步骤 1:克隆仓库
 
 ```bash
-git clone https://github.com/decolua/toprouter.git
+git clone https://github.com/rofiqcp/toprouter.git
 cd toprouter/app
 ```
 

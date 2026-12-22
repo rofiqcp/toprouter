@@ -237,6 +237,6 @@ export const DOCS_CONFIG = {
   description: "Smart AI model router - Maximize subscriptions, minimize costs",
   logo: "TopRouter",
   appUrl: "https://toprouter.com",
-  githubUrl: "https://github.com/decolua/toprouter",
+  githubUrl: "https://github.com/rofiqcp/toprouter",
   navigation: getNavigation(DEFAULT_LANG)
 };

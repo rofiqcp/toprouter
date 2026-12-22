@@ -346,6 +346,6 @@
 
 ## 需要更多帮助?
 
-- **GitHub Issues:** [github.com/decolua/toprouter/issues](https://github.com/decolua/toprouter/issues)
+- **GitHub Issues:** [github.com/rofiqcp/toprouter/issues](https://github.com/rofiqcp/toprouter/issues)
 - **文档:** [toprouter.com/docs](https://toprouter.com/docs)
 - **常见问题:** [faq.md](faq.md)

@@ -16,7 +16,7 @@ Despliega TopRouter en VPS o Docker para acceso remoto y uso en producción.
 ### Paso 1: Clonar el repositorio
 
 ```bash
-git clone https://github.com/decolua/toprouter.git
+git clone https://github.com/rofiqcp/toprouter.git
 cd toprouter/app
 ```
 

@@ -16,7 +16,7 @@ Triển khai TopRouter trên VPS hoặc Docker để truy cập từ xa và dùn
 ### Bước 1: Clone Repository
 
 ```bash
-git clone https://github.com/decolua/toprouter.git
+git clone https://github.com/rofiqcp/toprouter.git
 cd toprouter/app
 ```
 

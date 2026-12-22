@@ -346,6 +346,6 @@ TopRouter利用時の一般的な問題と解決策。
 
 ## さらにヘルプが必要?
 
-- **GitHub Issues:** [github.com/decolua/toprouter/issues](https://github.com/decolua/toprouter/issues)
+- **GitHub Issues:** [github.com/rofiqcp/toprouter/issues](https://github.com/rofiqcp/toprouter/issues)
 - **ドキュメント:** [toprouter.com/docs](https://toprouter.com/docs)
 - **FAQ:** [faq.md](faq.md)

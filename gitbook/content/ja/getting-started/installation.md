@@ -74,7 +74,7 @@ npx toprouter
 GitHubからクローンしてビルド:
 
 ```bash
-git clone https://github.com/decolua/toprouter.git
+git clone https://github.com/rofiqcp/toprouter.git
 cd toprouter/app
 npm install
 npm run build
@@ -474,5 +474,5 @@ nano ~/.bashrc  # または ~/.zshrc
 ## ヘルプが必要?
 
 - **ウェブサイト**: [toprouter.com](https://toprouter.com)
-- **GitHub**: [github.com/decolua/toprouter](https://github.com/decolua/toprouter)
-- **Issues**: [github.com/decolua/toprouter/issues](https://github.com/decolua/toprouter/issues)
+- **GitHub**: [github.com/rofiqcp/toprouter](https://github.com/rofiqcp/toprouter)
+- **Issues**: [github.com/rofiqcp/toprouter/issues](https://github.com/rofiqcp/toprouter/issues)

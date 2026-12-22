@@ -172,7 +172,7 @@ Cursor Settings → Models → Advanced:
 **替代方案:** 在 VPS 上自托管,使用公开域名:
 ```bash
 # 部署到 VPS
-git clone https://github.com/decolua/toprouter.git
+git clone https://github.com/rofiqcp/toprouter.git
 cd toprouter/app
 npm install && npm run build
 npm start
@@ -206,7 +206,7 @@ toprouter
 
 ### VPS/云
 ```bash
-git clone https://github.com/decolua/toprouter.git
+git clone https://github.com/rofiqcp/toprouter.git
 cd toprouter/app
 npm install && npm run build
 
@@ -316,7 +316,7 @@ toprouter --version
 ```
 
 **破坏性变更:**
-- 查看 [CHANGELOG.md](https://github.com/decolua/toprouter/blob/main/CHANGELOG.md)
+- 查看 [CHANGELOG.md](https://github.com/rofiqcp/toprouter/blob/main/CHANGELOG.md)
 - 大版本更新前备份 `~/.toprouter`
 - 阅读大版本的迁移指南
 
@@ -329,11 +329,11 @@ toprouter --version
 ### 贡献方式:
 
 1. **报告 bug:**
-   - [GitHub Issues](https://github.com/decolua/toprouter/issues)
+   - [GitHub Issues](https://github.com/rofiqcp/toprouter/issues)
    - 附上错误日志、复现步骤
 
 2. **功能请求:**
-   - [GitHub Discussions](https://github.com/decolua/toprouter/discussions)
+   - [GitHub Discussions](https://github.com/rofiqcp/toprouter/discussions)
    - 描述使用场景和价值
 
 3. **提交代码:**
@@ -375,13 +375,13 @@ toprouter --version
 - 更新文档
 - 提交保持原子化、描述清晰
 
-详情见 [CONTRIBUTING.md](https://github.com/decolua/toprouter/blob/main/CONTRIBUTING.md)。
+详情见 [CONTRIBUTING.md](https://github.com/rofiqcp/toprouter/blob/main/CONTRIBUTING.md)。
 
 ---
 
 ## 需要更多帮助?
 
 - **文档:** [toprouter.com/docs](https://toprouter.com/docs)
-- **GitHub:** [github.com/decolua/toprouter](https://github.com/decolua/toprouter)
-- **Issues:** [github.com/decolua/toprouter/issues](https://github.com/decolua/toprouter/issues)
+- **GitHub:** [github.com/rofiqcp/toprouter](https://github.com/rofiqcp/toprouter)
+- **Issues:** [github.com/rofiqcp/toprouter/issues](https://github.com/rofiqcp/toprouter/issues)
 - **故障排除:** [troubleshooting.md](troubleshooting.md)

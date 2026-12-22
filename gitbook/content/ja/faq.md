@@ -172,7 +172,7 @@ Cursor Settings → Models → Advanced:
 **代替案:** パブリックドメインでVPSにセルフホスト:
 ```bash
 # VPSへデプロイ
-git clone https://github.com/decolua/toprouter.git
+git clone https://github.com/rofiqcp/toprouter.git
 cd toprouter/app
 npm install && npm run build
 npm start
@@ -206,7 +206,7 @@ toprouter
 
 ### VPS/クラウド
 ```bash
-git clone https://github.com/decolua/toprouter.git
+git clone https://github.com/rofiqcp/toprouter.git
 cd toprouter/app
 npm install && npm run build
 
@@ -316,7 +316,7 @@ toprouter --version
 ```
 
 **破壊的変更:**
-- [CHANGELOG.md](https://github.com/decolua/toprouter/blob/main/CHANGELOG.md)を確認
+- [CHANGELOG.md](https://github.com/rofiqcp/toprouter/blob/main/CHANGELOG.md)を確認
 - メジャー更新前に`~/.toprouter`をバックアップ
 - メジャーバージョンの移行ガイドを確認
 
@@ -329,11 +329,11 @@ toprouter --version
 ### 貢献方法:
 
 1. **バグを報告:**
-   - [GitHub Issues](https://github.com/decolua/toprouter/issues)
+   - [GitHub Issues](https://github.com/rofiqcp/toprouter/issues)
    - エラーログ、再現手順を含める
 
 2. **機能をリクエスト:**
-   - [GitHub Discussions](https://github.com/decolua/toprouter/discussions)
+   - [GitHub Discussions](https://github.com/rofiqcp/toprouter/discussions)
    - ユースケースと利点を説明
 
 3. **コードを提出:**
@@ -375,13 +375,13 @@ toprouter --version
 - ドキュメントを更新
 - コミットは小さく、わかりやすく
 
-詳細は[CONTRIBUTING.md](https://github.com/decolua/toprouter/blob/main/CONTRIBUTING.md)を参照。
+詳細は[CONTRIBUTING.md](https://github.com/rofiqcp/toprouter/blob/main/CONTRIBUTING.md)を参照。
 
 ---
 
 ## さらにヘルプが必要?
 
 - **ドキュメント:** [toprouter.com/docs](https://toprouter.com/docs)
-- **GitHub:** [github.com/decolua/toprouter](https://github.com/decolua/toprouter)
-- **Issues:** [github.com/decolua/toprouter/issues](https://github.com/decolua/toprouter/issues)
+- **GitHub:** [github.com/rofiqcp/toprouter](https://github.com/rofiqcp/toprouter)
+- **Issues:** [github.com/rofiqcp/toprouter/issues](https://github.com/rofiqcp/toprouter/issues)
 - **トラブルシューティング:** [troubleshooting.md](troubleshooting.md)

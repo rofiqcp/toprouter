@@ -74,7 +74,7 @@ npx toprouter
 从 GitHub 克隆并构建:
 
 ```bash
-git clone https://github.com/decolua/toprouter.git
+git clone https://github.com/rofiqcp/toprouter.git
 cd toprouter/app
 npm install
 npm run build
@@ -474,5 +474,5 @@ nano ~/.bashrc  # 或 ~/.zshrc
 ## 需要帮助?
 
 - **网站**: [toprouter.com](https://toprouter.com)
-- **GitHub**: [github.com/decolua/toprouter](https://github.com/decolua/toprouter)
-- **Issues**: [github.com/decolua/toprouter/issues](https://github.com/decolua/toprouter/issues)
+- **GitHub**: [github.com/rofiqcp/toprouter](https://github.com/rofiqcp/toprouter)
+- **Issues**: [github.com/rofiqcp/toprouter/issues](https://github.com/rofiqcp/toprouter/issues)

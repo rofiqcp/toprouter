@@ -1,6 +1,4 @@
 <div align="center">
-  <img src="./images/toprouter.png?1" alt="TopRouter Dashboard" width="800"/>
-  
   # TopRouter - FREE AI Router & Token Saver
   
   **Never stop coding. Save 20-40% tokens with RTK + auto-fallback to FREE & cheap AI models.**
@@ -13,7 +11,6 @@
 
   [🚀 Quick Start](#-quick-start) • [💡 Features](#-key-features) • [🆚 vs 9Router](#-toprouter-vs-9router) • [📖 Setup](#-setup-guide) • [🐙 GitHub](https://github.com/rofiqcp/toprouter)
 
-  [🇻🇳 Tiếng Việt](./i18n/README.vi.md) • [🇨🇳 中文](./i18n/README.zh-CN.md) • [🇯🇵 日本語](./i18n/README.ja-JP.md)
 </div>
 
 ---
@@ -1067,14 +1064,16 @@ npm run build
 npm run start
 ```
 
-Production layout with PM2: `ecosystem.config.cjs` is the reference configuration. It runs the dashboard/gateway on `20128`, the admin API on an internal port (`TOPROUTER_ADMIN_PORT`, default `3031`), the inference SSE backend on `3030`, and the `toprouter-model-worker` job worker. The file contains absolute paths for the reference server; adjust `cwd` and the Node path before using it.
+To keep it running with PM2:
 
 ```bash
 npm install -g pm2
-pm2 start ecosystem.config.cjs
+pm2 start npm --name toprouter -- run start
 pm2 save
 pm2 startup
 ```
+
+The reference server uses a split runtime (dashboard/gateway, admin API, inference SSE backend and model-job worker) from its own `ecosystem.config.cjs`. That file holds server-specific values and is not part of the repository.
 
 An example Nginx reverse proxy is in [`nginx/`](./nginx/) (`toprouter.conf` for high concurrency, `toprouter-simple.conf` for a minimal setup).
 
@@ -1289,11 +1288,11 @@ Authorization: Bearer your-api-key
 | `cli/` | Launcher package |
 | `scripts/` | Build helpers, model worker, OpenCode bridge; `scripts/media-clients/` holds standalone image-API clients |
 | `tests/` | Vitest suite (separate `package.json`, dedicated `_test` PostgreSQL database) |
-| `nginx/`, `ecosystem.config.cjs` | Reference reverse-proxy and PM2 configuration |
+| `nginx/` | Example reverse-proxy configuration |
 | `TOPROUTER_CORE.md` | Feature contract and upstream-sync rules (read before any sync or code change) |
 | `TOPROUTER_UPSTREAM_SYNC_v0.6.3_*` | Report and file matrix of the latest 9Router sync |
 | `docs/` | Architecture, upstream-sync diffs and historical reports; see [`docs/README.md`](./docs/README.md) |
-| `gitbook/`, `i18n/` | Upstream documentation and translated READMEs |
+| `gitbook/` | Upstream documentation site |
 
 ---
 

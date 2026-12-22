@@ -172,7 +172,7 @@ Cursor Settings → Models → Advanced:
 **Alternativa:** Auto-hospéda en VPS con dominio público:
 ```bash
 # Despliega en VPS
-git clone https://github.com/decolua/toprouter.git
+git clone https://github.com/rofiqcp/toprouter.git
 cd toprouter/app
 npm install && npm run build
 npm start
@@ -206,7 +206,7 @@ toprouter
 
 ### VPS/Cloud
 ```bash
-git clone https://github.com/decolua/toprouter.git
+git clone https://github.com/rofiqcp/toprouter.git
 cd toprouter/app
 npm install && npm run build
 
@@ -316,7 +316,7 @@ toprouter --version
 ```
 
 **Cambios disruptivos:**
-- Revisa [CHANGELOG.md](https://github.com/decolua/toprouter/blob/main/CHANGELOG.md)
+- Revisa [CHANGELOG.md](https://github.com/rofiqcp/toprouter/blob/main/CHANGELOG.md)
 - Respalda `~/.toprouter` antes de actualizaciones mayores
 - Revisa las guías de migración para versiones mayores
 
@@ -329,11 +329,11 @@ toprouter --version
 ### Formas de contribuir:
 
 1. **Reportar bugs:**
-   - [GitHub Issues](https://github.com/decolua/toprouter/issues)
+   - [GitHub Issues](https://github.com/rofiqcp/toprouter/issues)
    - Incluye logs de error, pasos para reproducir
 
 2. **Solicitar características:**
-   - [GitHub Discussions](https://github.com/decolua/toprouter/discussions)
+   - [GitHub Discussions](https://github.com/rofiqcp/toprouter/discussions)
    - Describe el caso de uso y los beneficios
 
 3. **Enviar código:**
@@ -375,13 +375,13 @@ toprouter --version
 - Actualiza la documentación
 - Mantén los commits atómicos y descriptivos
 
-Consulta [CONTRIBUTING.md](https://github.com/decolua/toprouter/blob/main/CONTRIBUTING.md) para detalles.
+Consulta [CONTRIBUTING.md](https://github.com/rofiqcp/toprouter/blob/main/CONTRIBUTING.md) para detalles.
 
 ---
 
 ## ¿Necesitas más ayuda?
 
 - **Documentación:** [toprouter.com/docs](https://toprouter.com/docs)
-- **GitHub:** [github.com/decolua/toprouter](https://github.com/decolua/toprouter)
-- **Issues:** [github.com/decolua/toprouter/issues](https://github.com/decolua/toprouter/issues)
+- **GitHub:** [github.com/rofiqcp/toprouter](https://github.com/rofiqcp/toprouter)
+- **Issues:** [github.com/rofiqcp/toprouter/issues](https://github.com/rofiqcp/toprouter/issues)
 - **Troubleshooting:** [troubleshooting.md](troubleshooting.md)

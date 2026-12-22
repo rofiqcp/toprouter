@@ -55,7 +55,7 @@ docs/*
 !docs/README.md
 !docs/reports/
 !docs/upstream-sync/
-benchmark/*/
+/benchmark/
 docs/reports/**/evidence/
 test/*
 open-sse/test/*
