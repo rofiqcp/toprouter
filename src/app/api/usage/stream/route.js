@@ -2,43 +2,13 @@
 // whichever process serves them: this one (the admin backend handles /v1 behind
 // the public listener) and the loopback inference backend. Merge both feeds.
 import { statsEmitter, getActiveRequests } from "@/lib/usageDb";
+import { mergeState } from "@/lib/usage/mergeLiveState";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 const RETRY_MS = 2000;
 const KEEPALIVE_MS = 15000;
-
-function addCounts(target, source = {}) {
-  for (const [key, value] of Object.entries(source)) {
-    if (typeof value === "number") target[key] = (target[key] || 0) + value;
-    else target[key] = addCounts({ ...(target[key] || {}) }, value);
-  }
-  return target;
-}
-
-function mergeState(local, remote) {
-  if (!remote) return local;
-  const seen = new Set();
-  const recentRequests = [...(local.recentRequests || []), ...(remote.recentRequests || [])]
-    .filter((r) => {
-      const key = `${r.timestamp}|${r.model}|${r.provider}`;
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    })
-    .sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp))
-    .slice(0, 20);
-  return {
-    activeRequests: [...(local.activeRequests || []), ...(remote.activeRequests || [])],
-    recentRequests,
-    errorProvider: local.errorProvider || remote.errorProvider || "",
-    pending: {
-      byModel: addCounts({ ...(local.pending?.byModel || {}) }, remote.pending?.byModel),
-      byAccount: addCounts({ ...(local.pending?.byAccount || {}) }, remote.pending?.byAccount),
-    },
-  };
-}
 
 export async function GET(request) {
   const port = Number(process.env.BACKEND_PORT || 3030);
